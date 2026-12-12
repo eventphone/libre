@@ -9,6 +9,13 @@
 #include <re_mbuf.h>
 #ifdef USE_OPENSSL
 #include <openssl/sha.h>
+#ifdef USE_WOLFSSL
+/* The one-shot SHA1() and SHA256() are declared in wolfSSL's ssl.h. */
+#include <openssl/ssl.h>
+#ifndef SHA1
+#define SHA1 wolfSSL_SHA1
+#endif
+#endif
 #elif defined (__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #elif defined (WIN32)
