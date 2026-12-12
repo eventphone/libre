@@ -734,6 +734,26 @@ out:
 	return err;
 }
 
+/* A memory BIO with PEM data for PEM_read_bio_PrivateKey(). wolfSSL writes
+ * the data that follows the key back into the BIO, which fails on the
+ * read-only BIO of BIO_new_mem_buf(), so it gets a writable copy. */
+static BIO *bio_new_key_pem(const char *pem, size_t len)
+{
+#ifdef USE_WOLFSSL
+	BIO *bio = BIO_new(BIO_s_mem());
+
+	if (bio && BIO_write(bio, pem, (int)len) != (int)len) {
+		BIO_free(bio);
+		bio = NULL;
+	}
+
+	return bio;
+#else
+	return BIO_new_mem_buf((char *)pem, (int)len);
+#endif
+}
+
+
 /**
  * Set the certificate and private key on a TLS context
  *
@@ -762,7 +782,7 @@ int tls_set_certificate_pem(struct tls *tls, const char *cert, size_t len_cert,
 	}
 
 	bio  = BIO_new_mem_buf((char *)cert, (int)len_cert);
-	kbio = BIO_new_mem_buf((char *)key, (int)len_key);
+	kbio = bio_new_key_pem(key, len_key);
 	if (!bio || !kbio)
 		goto out;
 
@@ -2096,7 +2116,7 @@ int tls_set_certificate_chain_pem(struct tls *tls, const char *chain,
 	}
 
 	BIO_free(bio_mem);
-	bio_mem = BIO_new_mem_buf(chain, (int)len_chain);
+	bio_mem = bio_new_key_pem(chain, len_chain);
 	if (!bio_mem) {
 		err = ENOMEM;
 		goto out;
