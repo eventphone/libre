@@ -341,6 +341,13 @@ int tls_conn_change_cert(struct tls_conn *tc, const char *file)
 		return EKEYREJECTED;
 	}
 
+	/* OpenSSL checks the key against the certificate when loading it,
+	 * wolfSSL doesn't. */
+	if (SSL_check_private_key(tc->ssl) != 1) {
+		ERR_clear_error();
+		return EKEYREJECTED;
+	}
+
 	return 0;
 #else
 	return ENOSYS;
