@@ -151,6 +151,18 @@ static int password_cb(char *buf, int size, int rwflag, void *userdata)
 }
 
 
+#ifdef USE_WOLFSSL
+/* Verify callback for the default mode: see tls_alloc() */
+static int tls_verify_continue(int ok, X509_STORE_CTX *ctx)
+{
+	(void)ok;
+	(void)ctx;
+
+	return 1;
+}
+#endif
+
+
 /**
  * OpenSSL verify handler for debugging purposes. Prints only warnings in the
  * default build
@@ -307,6 +319,17 @@ int tls_alloc(struct tls **tlsp, enum tls_method method, const char *keyfile,
 		goto out;
 
 	tls->verify_server = true;
+
+#ifdef USE_WOLFSSL
+	/* OpenSSL's default: complete the handshake and leave the result of
+	 * the peer verification to tls_peer_verify(); tls_set_verify_server()
+	 * and the tls_set_verify_client*() functions make it strict per
+	 * connection. wolfSSL fails the handshake instead, and with
+	 * SSL_VERIFY_NONE it reports an unverified peer as verified. So keep
+	 * its default mode and let a callback continue past the failure. */
+	SSL_CTX_set_verify(tls->ctx, WOLFSSL_VERIFY_DEFAULT,
+			   tls_verify_continue);
+#endif
 
 #if defined(TRACE_SSL)
 	SSL_CTX_set_keylog_callback(tls->ctx, tls_keylogger_cb);
