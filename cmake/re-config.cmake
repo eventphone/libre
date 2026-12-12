@@ -14,8 +14,27 @@ find_package(Backtrace)
 find_package(Threads REQUIRED)
 find_package(ZLIB)
 
+option(USE_WOLFSSL "Use wolfSSL through its OpenSSL compatibility layer" OFF)
+
 if(USE_MBEDTLS)
   find_package(MBEDTLS)
+elseif(USE_WOLFSSL)
+  # wolfSSL built with --enable-opensslall --enable-opensslextra: the
+  # OpenSSL backend is compiled against its compatibility headers
+  # (<wolfssl/openssl/...>, reached as <openssl/...>), which need
+  # <wolfssl/options.h> first.
+  find_path(WOLFSSL_INCLUDE_DIR wolfssl/options.h)
+  find_library(WOLFSSL_LIBRARY NAMES wolfssl)
+  if(NOT WOLFSSL_INCLUDE_DIR OR NOT WOLFSSL_LIBRARY)
+    message(FATAL_ERROR "USE_WOLFSSL: wolfssl/options.h or libwolfssl not found")
+  endif()
+  set(OPENSSL_FOUND TRUE)
+  set(OPENSSL_INCLUDE_DIR "${WOLFSSL_INCLUDE_DIR}/wolfssl")
+  set(OPENSSL_LIBRARIES ${WOLFSSL_LIBRARY} m)
+  include_directories(${WOLFSSL_INCLUDE_DIR})
+  add_compile_options("SHELL:-include wolfssl/options.h")
+  list(APPEND RE_DEFINITIONS USE_WOLFSSL)
+  message(STATUS "Using wolfSSL: ${WOLFSSL_LIBRARY}")
 else()
   find_package(OpenSSL "1.1.1")
 endif()
@@ -263,7 +282,9 @@ if(ZLIB_FOUND)
   list(APPEND RE_LIBS ZLIB::ZLIB)
 endif()
 
-if(USE_OPENSSL)
+if(USE_WOLFSSL)
+  list(APPEND RE_LIBS ${WOLFSSL_LIBRARY} m)
+elseif(USE_OPENSSL)
   list(APPEND RE_LIBS OpenSSL::SSL OpenSSL::Crypto)
 endif()
 
