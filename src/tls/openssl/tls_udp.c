@@ -490,6 +490,13 @@ static int conn_alloc(struct tls_conn **ptc, struct tls *tls,
 		goto out;
 	}
 
+#ifdef USE_WOLFSSL
+	/* tls_srtp_keyinfo() exports keying material after the handshake;
+	 * wolfSSL frees the data it needs for that at the end of a DTLS 1.2
+	 * handshake unless told to keep it. */
+	wolfSSL_KeepArrays(tc->ssl);
+#endif
+
 	tc->sbio_in = BIO_new(BIO_s_mem());
 	if (!tc->sbio_in) {
 		ERR_clear_error();
