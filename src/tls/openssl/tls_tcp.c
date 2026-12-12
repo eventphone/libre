@@ -228,7 +228,13 @@ static bool recv_handler(int *err, struct mbuf *mb, bool *estab, void *arg)
 		return true;
 	}
 
-	if (SSL_state(tc->ssl) != SSL_ST_OK) {
+	/* TLS 1.3 has no renegotiation: on an established connection,
+	 * post-handshake messages such as the client's answer to
+	 * post-handshake authentication go through SSL_read(). While they
+	 * are processed the handshake state is not SSL_ST_OK (with wolfSSL
+	 * when they arrive in more than one TCP segment). */
+	if (SSL_state(tc->ssl) != SSL_ST_OK &&
+	    !(tc->up && SSL_version(tc->ssl) >= TLS1_3_VERSION)) {
 
 		if (tc->up && !SSL_get_secure_renegotiation_support(tc->ssl)) {
 			*err = EPROTO;
