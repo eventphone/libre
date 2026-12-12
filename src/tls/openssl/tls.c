@@ -25,6 +25,9 @@
 #include <re_tls.h>
 #include <re_thread.h>
 #include "tls.h"
+#ifdef USE_WOLFSSL
+#include "wolfssl_compat.h"
+#endif
 
 
 #define DEBUG_MODULE "tls"
@@ -476,6 +479,19 @@ out:
  */
 int tls_set_verify_purpose(struct tls *tls, const char *purpose)
 {
+#ifdef USE_WOLFSSL
+	/* wolfSSL has no X509_PURPOSE API. It checks the extended key usage
+	 * of the peer's certificate and chain itself: serverAuth on a
+	 * client, clientAuth on a server. Accept the two TLS purposes. */
+	if (!tls || !purpose)
+		return EINVAL;
+
+	if (!str_casecmp(purpose, "sslserver") ||
+	    !str_casecmp(purpose, "sslclient"))
+		return 0;
+
+	return EINVAL;
+#else
 	int err;
 	int i;
 	const X509_PURPOSE *xptmp;
@@ -494,6 +510,7 @@ int tls_set_verify_purpose(struct tls *tls, const char *purpose)
 	err = SSL_CTX_set_purpose(tls->ctx, i);
 
 	return err == 1 ? 0 : EINVAL;
+#endif
 }
 
 
@@ -654,9 +671,13 @@ int tls_set_selfsigned_ec(struct tls *tls, const char *cn, const char *curve_n)
  *
  * @return 0 if success, otherwise errorcode
  */
-int tls_set_certificate_openssl(struct tls *tls, X509* cert, EVP_PKEY* pkey,
-				bool up_ref)
+int tls_set_certificate_openssl(struct tls *tls, struct x509_st *xcert,
+				struct evp_pkey_st *xpkey, bool up_ref)
 {
+	/* The public header names OpenSSL's struct tags; with wolfSSL the
+	 * caller's X509 and EVP_PKEY are wolfSSL's types behind these. */
+	X509 *cert = (X509 *)xcert;
+	EVP_PKEY *pkey = (EVP_PKEY *)xpkey;
 	int r, err = ENOMEM;
 
 	if (!tls || !cert || !pkey)
@@ -1375,6 +1396,27 @@ static int convert_X509_NAME_to_mbuf(const X509_NAME *field, struct mbuf *mb,
  *
  * @return 0 if success, otherwise errorcode
  */
+#ifdef USE_WOLFSSL
+/* wolfSSL's X509_get_issuer_name and X509_get_subject_name are
+ * function-like macros, whose address can't be taken. */
+static X509_NAME *x509_issuer(const X509 *crt)
+{
+	return X509_get_issuer_name((X509 *)crt);
+}
+
+
+static X509_NAME *x509_subject(const X509 *crt)
+{
+	return X509_get_subject_name((X509 *)crt);
+}
+#define TLS_ISSUER_GETTER  x509_issuer
+#define TLS_SUBJECT_GETTER x509_subject
+#else
+#define TLS_ISSUER_GETTER  X509_get_issuer_name
+#define TLS_SUBJECT_GETTER X509_get_subject_name
+#endif
+
+
 static int tls_get_ca_chain_field(struct tls *tls, struct mbuf *mb,
 	tls_get_certfield_h *field_getter, unsigned long flags)
 {
@@ -1406,7 +1448,7 @@ int tls_get_issuer(struct tls *tls, struct mbuf *mb)
 	if (!tls || !tls->ctx || !mb)
 		return EINVAL;
 
-	return tls_get_ca_chain_field(tls, mb, &X509_get_issuer_name,
+	return tls_get_ca_chain_field(tls, mb, &TLS_ISSUER_GETTER,
 		XN_FLAG_RFC2253);
 }
 
@@ -1424,7 +1466,7 @@ int tls_get_subject(struct tls *tls, struct mbuf *mb)
 	if (!tls || !tls->ctx || !mb)
 		return EINVAL;
 
-	return tls_get_ca_chain_field(tls, mb, &X509_get_subject_name,
+	return tls_get_ca_chain_field(tls, mb, &TLS_SUBJECT_GETTER,
 		XN_FLAG_RFC2253);
 }
 
@@ -1572,7 +1614,7 @@ static int tls_session_update_cache(const struct tls_conn *tc,
 }
 
 
-static int session_new_cb(struct ssl_st *ssl, SSL_SESSION *sess)
+static int session_new_cb(SSL *ssl, SSL_SESSION *sess)
 {
 	BIO *wbio = NULL;
 	const struct tls_conn *tc = NULL;
