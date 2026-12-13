@@ -57,6 +57,10 @@ int rtp_hdr_encode(struct mbuf *mb, const struct rtp_header *hdr)
 	if (!mb || !hdr)
 		return EINVAL;
 
+	/* The header has 4 bits for the CSRC count */
+	if (hdr->cc > 15)
+		return EINVAL;
+
 	buf[0]  = (hdr->ver & 0x02) << 6;
 	buf[0] |= (hdr->pad & 0x01) << 5;
 	buf[0] |= (hdr->ext & 0x01) << 4;
