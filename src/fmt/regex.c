@@ -262,11 +262,12 @@ int re_regex(const char *ptr, size_t len, const char *expr, ...)
 	size_t l, off = 0;
 	unsigned ci, stv[MEMO_PATHS], live = 0;
 	const char *joinp = NULL;
+	bool anchor;
 
 	if (!ptr || !expr)
 		return EINVAL;
 
-	bool anchor = ('^' == *expr);
+	anchor = ('^' == *expr);
 	ex = anchor ? expr + 1 : expr;
 
 	memo.runs  = 0;
