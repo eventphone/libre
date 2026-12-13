@@ -410,7 +410,14 @@ struct rtp_ntp_time {
 };
 
 #ifdef GX_RE_SUBSET
+/* Seconds from 1900 to 1970 */
+#define UNIX_NTP_OFFSET 0x83aa7e80
+
 uint32_t ntp_compact(const struct rtp_ntp_time *ntp);
+/* NTP time in 32 bits, without double or uint64_t (src/rtp/ntp.c) */
+void     ntp_set(struct rtp_ntp_time *ntp, uint32_t sec, unsigned int ms);
+uint32_t ntp_compact_from_ms(uint32_t ms);
+uint32_t ntp_compact_to_ms(uint32_t ntpc);
 #else
 
 /** Per-source state information */
