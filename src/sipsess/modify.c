@@ -33,6 +33,8 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 	const struct sip_hdr *hdr;
 	struct mbuf *desc = NULL;
 	bool sdp;
+	bool taken = false;  /* for the refused handler */
+	bool no_answer = false;
 
 	if (!msg || err || sip_request_loops(&sess->ls, msg->scode))
 		goto out;
@@ -64,6 +66,12 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 			if (err && !sess->terminated)
 				goto out;
 		}
+		else if (sess->neg_state == SDP_NEG_LOCAL_OFFER) {
+			/* no answer to our offer; it no longer counts
+			 * as open, or every later offer were refused */
+			sess->neg_state = SDP_NEG_DONE;
+			no_answer = true;
+		}
 
 		err |= sipsess_ack(sess->sock, sess->dlg, msg->cseq.num,
 				   sess->auth, sess->ctype, desc);
@@ -73,6 +81,8 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 		if (sess->neg_state == SDP_NEG_REMOTE_OFFER
 		    && mbuf_get_left(desc))
 			sess->neg_state = SDP_NEG_DONE;
+
+		taken = !no_answer;
 	}
 	else {
 		sess->neg_state = SDP_NEG_DONE;
@@ -126,11 +136,16 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 		mem_deref(sess);
 	else if (err == ETIMEDOUT)
 		sipsess_terminate(sess, err, NULL);
-	else if (sess->modify_pending)
-		(void)sipsess_reinvite(sess, true);
+	else {
+		if (sess->modify_pending)
+			(void)sipsess_reinvite(sess, true);
+		else
+			sess->desc = mem_deref(sess->desc);
 
-	else
-		sess->desc = mem_deref(sess->desc);
+		/* the re-INVITE ended without an answer taken */
+		if (!taken && sess->refusedh)
+			sess->refusedh(err, msg, sess->arg);
+	}
 }
 
 
