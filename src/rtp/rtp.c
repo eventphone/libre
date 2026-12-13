@@ -108,6 +108,9 @@ int rtp_hdr_decode(struct rtp_header *hdr, struct mbuf *mb)
 	hdr->m    = (buf[1] >> 7) & 0x01;
 	hdr->pt   = (buf[1] >> 0) & 0x7f;
 
+	if (hdr->ver != RTP_VERSION)
+		return EBADMSG;
+
 	hdr->seq  = ntohs(mbuf_read_u16(mb));
 	hdr->ts   = ntohl(mbuf_read_u32(mb));
 	hdr->ssrc = ntohl(mbuf_read_u32(mb));
