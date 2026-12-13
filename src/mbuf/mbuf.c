@@ -8,6 +8,7 @@
 #include <re_fmt.h>
 #include <re_mem.h>
 #include <re_mbuf.h>
+#include <re_net.h>
 
 
 #define DEBUG_MODULE "mbuf"
@@ -301,7 +302,10 @@ int mbuf_write_ptr(struct mbuf *mb, intptr_t v)
  */
 int mbuf_write_u8(struct mbuf *mb, uint8_t v)
 {
-	return mbuf_write_mem(mb, (uint8_t *)&v, sizeof(v));
+	/* One octet per char: where a char has 16 bits, only the low 8 */
+	const uint8_t o = v & 0xffu;
+
+	return mbuf_write_mem(mb, &o, 1);
 }
 
 
@@ -315,7 +319,14 @@ int mbuf_write_u8(struct mbuf *mb, uint8_t v)
  */
 int mbuf_write_u16(struct mbuf *mb, uint16_t v)
 {
-	return mbuf_write_mem(mb, (uint8_t *)&v, sizeof(v));
+	/* Octet by octet, as memcpy() gives them where a char has 8 bits */
+	const uint16_t n = ntohs(v);
+	uint8_t o[2];
+
+	o[0] = (n >> 8) & 0xffu;
+	o[1] = n & 0xffu;
+
+	return mbuf_write_mem(mb, o, sizeof(o));
 }
 
 
@@ -329,7 +340,15 @@ int mbuf_write_u16(struct mbuf *mb, uint16_t v)
  */
 int mbuf_write_u32(struct mbuf *mb, uint32_t v)
 {
-	return mbuf_write_mem(mb, (uint8_t *)&v, sizeof(v));
+	const uint32_t n = ntohl(v);
+	uint8_t o[4];
+
+	o[0] = (n >> 24) & 0xffu;
+	o[1] = (n >> 16) & 0xffu;
+	o[2] = (n >> 8) & 0xffu;
+	o[3] = n & 0xffu;
+
+	return mbuf_write_mem(mb, o, sizeof(o));
 }
 
 
@@ -437,7 +456,7 @@ uint8_t mbuf_read_u8(struct mbuf *mb)
 {
 	uint8_t v;
 
-	return (0 == mbuf_read_mem(mb, &v, sizeof(v))) ? v : 0;
+	return (0 == mbuf_read_mem(mb, &v, 1)) ? (v & 0xffu) : 0;
 }
 
 
@@ -450,9 +469,12 @@ uint8_t mbuf_read_u8(struct mbuf *mb)
  */
 uint16_t mbuf_read_u16(struct mbuf *mb)
 {
-	uint16_t v;
+	uint8_t o[2];
 
-	return (0 == mbuf_read_mem(mb, (uint8_t *)&v, sizeof(v))) ? v : 0;
+	if (mbuf_read_mem(mb, o, sizeof(o)))
+		return 0;
+
+	return htons((uint16_t)(((o[0] & 0xffu) << 8) | (o[1] & 0xffu)));
 }
 
 
@@ -465,9 +487,15 @@ uint16_t mbuf_read_u16(struct mbuf *mb)
  */
 uint32_t mbuf_read_u32(struct mbuf *mb)
 {
-	uint32_t v;
+	uint8_t o[4];
 
-	return (0 == mbuf_read_mem(mb, (uint8_t *)&v, sizeof(v))) ? v : 0;
+	if (mbuf_read_mem(mb, o, sizeof(o)))
+		return 0;
+
+	return htonl(((uint32_t)(o[0] & 0xffu) << 24) |
+		     ((uint32_t)(o[1] & 0xffu) << 16) |
+		     ((uint32_t)(o[2] & 0xffu) << 8) |
+		     (uint32_t)(o[3] & 0xffu));
 }
 
 
