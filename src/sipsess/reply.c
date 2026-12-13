@@ -85,8 +85,11 @@ static void retransmit_handler(void *arg)
 
 	reply->txc++;
 
-	delay = !reply->rel_seq ?
-		MIN(SIP_T1 << reply->txc, SIP_T2) : SIP_T1 << reply->txc;
+	/* gx: in 32 bits, the shift capped (SIP_T1 is an int enum, and
+	 * 500 << 7 overflowed the C55x's 16-bit int) */
+	delay = (uint32_t)SIP_T1 << MIN(reply->txc, 16);
+	if (!reply->rel_seq)
+		delay = MIN(delay, (uint32_t)SIP_T2);
 
 	tmr_start(&reply->tmrg, delay, retransmit_handler, reply);
 }
