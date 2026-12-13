@@ -92,7 +92,8 @@ static void auth_destructor(void *arg)
 
 
 static int mkdigest(struct mbuf **digestp, const struct realm *realm,
-		    const char *met, const char *uri, uint64_t cnonce)
+		    const char *met, const char *uri,
+		    const struct re_rid *cnonce)
 {
 	struct mbuf *digest;
 	uint8_t *ha1 = NULL, *ha2 = NULL;
@@ -136,8 +137,10 @@ static int mkdigest(struct mbuf **digestp, const struct realm *realm,
 
 	if (realm->qop)
 		err = digest_printf(
-			mbuf_buf(digest), "%w:%s:%08x:%016llx:auth:%w", ha1,
-			h_size, realm->nonce, realm->nc, cnonce, ha2, h_size);
+			mbuf_buf(digest), "%w:%s:%08x:%H:auth:%w", ha1,
+			h_size, realm->nonce, realm->nc,
+			re_rid_print, cnonce,
+			ha2, h_size);
 	else
 		err = digest_printf(mbuf_buf(digest), "%w:%s:%w", ha1, h_size,
 				    realm->nonce, ha2, h_size);
@@ -330,11 +333,12 @@ int sip_auth_encode(struct mbuf *mb, struct sip_auth *auth, const char *met,
 
 	for (le = auth->realml.head; le; le = le->next) {
 
-		const uint64_t cnonce = rand_u64();
+		struct re_rid cnonce;
 		struct realm *realm = le->data;
 		struct mbuf *digest = NULL;
 
-		err = mkdigest(&digest, realm, met, uri, cnonce);
+		rand_rid(&cnonce);
+		err = mkdigest(&digest, realm, met, uri, &cnonce);
 		if (err)
 			break;
 
@@ -365,7 +369,8 @@ int sip_auth_encode(struct mbuf *mb, struct sip_auth *auth, const char *met,
 					   realm->opaque);
 
 		if (realm->qop) {
-			err |= mbuf_printf(mb, ", cnonce=\"%016llx\"", cnonce);
+			err |= mbuf_printf(mb, ", cnonce=\"%H\"",
+					   re_rid_print, &cnonce);
 			err |= mbuf_write_str(mb, ", qop=auth");
 			err |= mbuf_printf(mb, ", nc=%08x", realm->nc);
 		}

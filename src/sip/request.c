@@ -216,12 +216,14 @@ static int request(struct sip_request *req, enum sip_transp tp,
 		   const struct sa *dst)
 {
 	struct mbuf *mb   = NULL;
+	struct re_rid branch;
 	int err = ENOMEM;
 
 	req->provrecv = false;
 
 	mem_deref(req->branch);
-	(void)re_sdprintf(&req->branch, "z9hG4bK%016llx", rand_u64());
+	rand_rid(&branch);
+	(void)re_sdprintf(&req->branch, "z9hG4bK%H", re_rid_print, &branch);
 	mb  = mbuf_alloc(1024);
 	if (!req->branch || !mb)
 		goto out;

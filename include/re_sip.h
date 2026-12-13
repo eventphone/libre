@@ -225,7 +225,7 @@ struct sip_msg {
 	struct hash *hdrht;    /**< Hash-table with all SIP headers      */
 	struct mbuf *mb;       /**< Buffer containing the SIP message    */
 	void *sock;            /**< Transport socket                     */
-	uint64_t tag;          /**< Opaque tag                           */
+	struct re_rid tag;     /**< Opaque tag                           */
 	enum sip_transp tp;    /**< SIP Transport                        */
 	bool req;              /**< True if Request, False if Response  */
 };

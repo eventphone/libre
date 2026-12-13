@@ -165,7 +165,10 @@ int  str_bool(bool *val, const char *str);
 int  str_hex(uint8_t *hex, size_t len, const char *str);
 void str_ncpy(char *dst, const char *src, size_t n);
 int  str_dup(char **dst, const char *src);
+#ifndef GX_RE_SUBSET
 int  str_x64dup(char **dst, uint64_t val);
+#endif
+int  re_rid_print(struct re_printf *pf, const struct re_rid *rid);
 int  str_cmp(const char *s1, const char *s2);
 int  str_ncmp(const char *s1, const char *s2, size_t n);
 const char *str_str(const char *s1, const char *s2);
