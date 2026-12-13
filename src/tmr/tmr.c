@@ -375,7 +375,9 @@ out:
  */
 void tmr_debug(void)
 {
+#ifndef GX_RE_NO_STDIO
 	(void)re_fprintf(stderr, "%H", tmr_status, NULL);
+#endif
 }
 
 

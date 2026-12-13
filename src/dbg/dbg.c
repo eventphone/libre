@@ -90,6 +90,7 @@ void dbg_handler_set(dbg_print_h *ph, void *arg)
 }
 
 
+#ifndef GX_RE_NO_STDIO
 /* NOTE: This function should not allocate memory */
 static void dbg_vprintf(int level, const char *fmt, va_list ap)
 {
@@ -139,6 +140,7 @@ static void dbg_vprintf(int level, const char *fmt, va_list ap)
 out:
 	dbg_unlock();
 }
+#endif
 
 
 /* Formatted output to print handler */
@@ -176,9 +178,11 @@ void dbg_printf(int level, const char *fmt, ...)
 {
 	va_list ap;
 
+#ifndef GX_RE_NO_STDIO
 	va_start(ap, fmt);
 	dbg_vprintf(level, fmt, ap);
 	va_end(ap);
+#endif
 
 	va_start(ap, fmt);
 	dbg_fmt_vprintf(level, fmt, ap);

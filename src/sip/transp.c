@@ -416,8 +416,10 @@ static bool sip_recv(struct sip *sip, const struct sip_msg *msg,
 	}
 
 	if (msg->req) {
+#ifndef GX_RE_NO_STDIO
 		(void)re_fprintf(stderr, "unhandled request from %J: %r %r\n",
 				 &msg->src, &msg->met, &msg->ruri);
+#endif
 
 		if (!pl_strcmp(&msg->met, "CANCEL"))
 			(void)sip_reply(sip, msg,
@@ -427,9 +429,11 @@ static bool sip_recv(struct sip *sip, const struct sip_msg *msg,
 					501, "Not Implemented");
 	}
 	else {
+#ifndef GX_RE_NO_STDIO
 		(void)re_fprintf(stderr, "unhandled response from %J:"
 				 " %u %r (%r)\n", &msg->src,
 				 msg->scode, &msg->reason, &msg->cseq.met);
+#endif
 	}
 
 	return false;
@@ -481,7 +485,9 @@ static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 
 	err = sip_msg_decode(&msg, mb);
 	if (err) {
+#ifndef GX_RE_NO_STDIO
 		(void)re_fprintf(stderr, "sip: msg decode err: %m\n", err);
+#endif
 		return;
 	}
 

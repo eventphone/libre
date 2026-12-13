@@ -708,6 +708,9 @@ bool sip_msg_xhdr_has_value(const struct sip_msg *msg, const char *name,
  */
 void sip_msg_dump(const struct sip_msg *msg)
 {
+#ifdef GX_RE_NO_STDIO
+	(void)msg;
+#else
 	struct le *le;
 	uint32_t i;
 
@@ -738,4 +741,5 @@ void sip_msg_dump(const struct sip_msg *msg)
 		(void)re_printf("%02u '%r'='%r'\n", hdr->id, &hdr->name,
 				&hdr->val);
 	}
+#endif
 }
