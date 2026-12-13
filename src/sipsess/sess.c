@@ -236,8 +236,13 @@ int sipsess_set_prack_handler(struct sipsess *sess, sipsess_prack_h *prackh)
  * answer taken: a final response of 300 or more that isn't retried (401
  * or 407 answered with credentials, 491, 500 with Retry-After are), a
  * 2xx without a usable answer, or a transport error other than a
- * timeout. Not called when the session terminates (408, 481, a timeout)
- * or was terminated. The handler must not dereference the session.
+ * timeout; or, with ECANCELED and no message, an offer of ours still
+ * waiting to go out (sipsess_modify() held back, or the wait after 491
+ * or 500) that the peer's re-INVITE or UPDATE replaced. The handler
+ * then runs last and may call sipsess_modify(), which sends at once or
+ * after the ACK of the peer's 2xx. Not called when the session
+ * terminates (408, 481, a timeout) or was terminated. The handler must
+ * not dereference the session.
  *
  * @param sess      SIP Session
  * @param refusedh  Refused handler, NULL for none

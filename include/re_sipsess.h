@@ -35,7 +35,8 @@ typedef void (sipsess_redirect_h)(const struct sip_msg *msg,
 				  const char *uri, void *arg);
 typedef void (sipsess_prack_h)(const struct sip_msg *msg, void *arg);
 /* a re-INVITE of ours ended without an answer taken.
- * err: an errno value or 0; msg: the final response, or NULL. */
+ * err: an errno value or 0 (ECANCELED: the peer's request replaced it);
+ * msg: the final response, or NULL. */
 typedef void (sipsess_refused_h)(int err, const struct sip_msg *msg,
 				 void *arg);
 
