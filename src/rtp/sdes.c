@@ -78,6 +78,7 @@ int rtcp_sdes_encode(struct mbuf *mb, uint32_t src, uint32_t itemc, ...)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Decode SDES items from a buffer
  *
@@ -146,3 +147,4 @@ int rtcp_sdes_decode(struct mbuf *mb, struct rtcp_sdes *sdes)
 
 	return 0;
 }
+#endif

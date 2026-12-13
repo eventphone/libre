@@ -20,6 +20,7 @@ enum {
 };
 
 
+#ifndef GX_RE_SUBSET
 struct hash;
 
 
@@ -39,9 +40,14 @@ struct rtp_member *rtp_member_add(struct hash *ht, uint32_t src);
 struct rtp_member *rtp_member_find(struct hash *ht, uint32_t src);
 
 
+#endif
+
 /* RR (Reception report) */
+#ifndef GX_RE_SUBSET
 int rtcp_rr_alloc(struct rtcp_rr **rrp, size_t count);
+#endif
 int rtcp_rr_encode(struct mbuf *mb, const struct rtcp_rr *rr);
+#ifndef GX_RE_SUBSET
 int rtcp_rr_decode(struct mbuf *mb, struct rtcp_rr *rr);
 
 /* SR (Sender report) */
@@ -62,7 +68,9 @@ int rtcp_psfb_decode(struct mbuf *mb, struct rtcp_msg *msg);
 struct timeval;
 void unix2ntp(struct rtp_ntp_time *ntp, const struct timeval *tv);
 void ntp_time_get(struct rtp_ntp_time *ntp, uint64_t* jfs_rt);
+#endif
 uint32_t ntp_compact(const struct rtp_ntp_time *ntp);
+#ifndef GX_RE_SUBSET
 uint64_t ntp_compact2us(uint32_t ntpc);
 
 /* RTP Socket */
@@ -70,13 +78,17 @@ struct rtcp_sess *rtp_rtcp_sess(const struct rtp_sock *rs);
 
 /* RTCP message */
 typedef int (rtcp_encode_h)(struct mbuf *mb, void *arg);
+#endif
 
 int rtcp_hdr_encode(struct mbuf *mb, uint8_t count, enum rtcp_type type,
 		    uint16_t length);
+#ifndef GX_RE_SUBSET
 int rtcp_hdr_decode(struct mbuf *mb, struct rtcp_hdr *hdr);
+#endif
 int rtcp_vencode(struct mbuf *mb, enum rtcp_type type, uint32_t count,
 		 va_list ap);
 
+#ifndef GX_RE_SUBSET
 /* RTCP Session */
 struct rtcp_sess;
 
@@ -89,3 +101,4 @@ void rtcp_sess_tx_rtp(struct rtcp_sess *sess, uint32_t ts, uint64_t jfs_rt,
 void rtcp_sess_rx_rtp(struct rtcp_sess *sess, struct rtp_header *hdr,
 		      size_t payload_size, const struct sa *peer);
 void rtcp_schedule_report(const struct rtp_sock *rs);
+#endif

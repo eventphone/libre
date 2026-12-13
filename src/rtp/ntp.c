@@ -26,6 +26,7 @@
 #define UNIX_NTP_OFFSET 0x83aa7e80
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Convert from Unix time to NTP time
  *
@@ -66,6 +67,7 @@ void ntp_time_get(struct rtp_ntp_time *ntp, uint64_t *jfs_rt)
 	tv.tv_usec = (tv_usec_t)(jfs % 1000000u);
 	unix2ntp(ntp, &tv);
 }
+#endif
 
 
 /**
@@ -81,6 +83,7 @@ uint32_t ntp_compact(const struct rtp_ntp_time *ntp)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Convert NTP compact representation to microseconds
  *
@@ -95,3 +98,4 @@ uint64_t ntp_compact2us(uint32_t ntpc)
 
 	return (1000000ULL * hi) + ((1000000ULL * lo) >> 32);
 }
+#endif

@@ -16,6 +16,7 @@
 #include "rtcp.h"
 
 
+#ifndef GX_RE_SUBSET
 int rtcp_rr_alloc(struct rtcp_rr **rrp, size_t count)
 {
 	struct rtcp_rr *rr;
@@ -30,6 +31,7 @@ int rtcp_rr_alloc(struct rtcp_rr **rrp, size_t count)
 	*rrp = rr;
 	return 0;
 }
+#endif
 
 
 int rtcp_rr_encode(struct mbuf *mb, const struct rtcp_rr *rr)
@@ -51,6 +53,7 @@ int rtcp_rr_encode(struct mbuf *mb, const struct rtcp_rr *rr)
 }
 
 
+#ifndef GX_RE_SUBSET
 int rtcp_rr_decode(struct mbuf *mb, struct rtcp_rr *rr)
 {
 	uint32_t w;
@@ -70,3 +73,4 @@ int rtcp_rr_decode(struct mbuf *mb, struct rtcp_rr *rr)
 
 	return 0;
 }
+#endif

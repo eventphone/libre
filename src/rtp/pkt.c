@@ -20,6 +20,7 @@
 #include <re_dbg.h>
 
 
+#ifndef GX_RE_SUBSET
 static void rtcp_destructor(void *data)
 {
 	struct rtcp_msg *msg = data;
@@ -76,6 +77,7 @@ static void rtcp_destructor(void *data)
 		break;
 	}
 }
+#endif
 
 
 /**
@@ -104,6 +106,7 @@ int rtcp_hdr_encode(struct mbuf *mb, uint8_t count, enum rtcp_type type,
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Decode the RTCP Header
  *
@@ -131,6 +134,7 @@ int rtcp_hdr_decode(struct mbuf *mb, struct rtcp_hdr *hdr)
 
 	return 0;
 }
+#endif
 
 
 int rtcp_vencode(struct mbuf *mb, enum rtcp_type type, uint32_t count,
@@ -138,8 +142,10 @@ int rtcp_vencode(struct mbuf *mb, enum rtcp_type type, uint32_t count,
 {
 	size_t i, pos;
 	uint16_t len;
+#ifndef GX_RE_SUBSET
 	const uint8_t *data;
 	size_t data_len;
+#endif
 	const uint32_t *srcv;
 	const char *reason;
 	rtcp_encode_h *ench;
@@ -193,6 +199,7 @@ int rtcp_vencode(struct mbuf *mb, enum rtcp_type type, uint32_t count,
 		}
 		break;
 
+#ifndef GX_RE_SUBSET
 	case RTCP_APP:
 		err  = mbuf_write_u32(mb, htonl(va_arg(ap, uint32_t)));
 		err |= mbuf_write_mem(mb, va_arg(ap, uint8_t *), 4);
@@ -234,6 +241,7 @@ int rtcp_vencode(struct mbuf *mb, enum rtcp_type type, uint32_t count,
 		if (ench)
 			err |= ench(mb, arg);
 		break;
+#endif
 
 	default:
 		return EINVAL;
@@ -327,6 +335,7 @@ int rtcp_encode(struct mbuf *mb, enum rtcp_type type, uint32_t count, ...)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Decode one RTCP message from a buffer
  *
@@ -550,3 +559,4 @@ int rtcp_decode(struct rtcp_msg **msgp, struct mbuf *mb)
 	mem_deref(msg);
 	return EBADMSG;
 }
+#endif
