@@ -165,6 +165,7 @@ void sdp_media_rreset(struct sdp_media *m)
 
 	sa_init(&m->raddr, AF_INET);
 	sa_init(&m->raddr_rtcp, AF_INET);
+	m->rtcp_attr = false;
 
 	list_flush(&m->rfmtl);
 	list_flush(&m->rattrl);
@@ -632,6 +633,10 @@ const struct sa *sdp_media_laddr(const struct sdp_media *m)
 /**
  * Get the remote RTCP network address of an SDP Media line
  *
+ * An a=rtcp attribute with port 0, or with an address that can't be
+ * used, gives port 0 (no RTCP); without the attribute the port is the
+ * RTP port + 1.
+ *
  * @param m     SDP Media line
  * @param raddr On return, contains remote RTCP network address
  */
@@ -643,7 +648,7 @@ void sdp_media_raddr_rtcp(const struct sdp_media *m, struct sa *raddr)
 	if (sa_isset(&m->raddr_rtcp, SA_ALL)) {
 		*raddr = m->raddr_rtcp;
 	}
-	else if (sa_isset(&m->raddr_rtcp, SA_PORT)) {
+	else if (m->rtcp_attr || sa_isset(&m->raddr_rtcp, SA_PORT)) {
 		*raddr = m->raddr;
 		sa_set_port(raddr, sa_port(&m->raddr_rtcp));
 	}
