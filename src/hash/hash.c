@@ -46,6 +46,10 @@ int hash_alloc(struct hash **hp, uint32_t bsize)
 	if (bsize & (bsize-1))
 		return EINVAL;
 
+	/* The bucket array must fit in size_t */
+	if (sizeof(*h->bucket) > (size_t)-1 / bsize)
+		return ENOMEM;
+
 	h = mem_zalloc(sizeof(*h), hash_destructor);
 	if (!h)
 		return ENOMEM;
