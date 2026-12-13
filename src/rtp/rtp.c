@@ -100,6 +100,7 @@ int rtp_hdr_decode(struct rtp_header *hdr, struct mbuf *mb)
 	uint8_t buf[2];
 	int err, i;
 	size_t header_len;
+	uint32_t x_len;
 
 	if (!hdr || !mb)
 		return EINVAL;
@@ -125,7 +126,8 @@ int rtp_hdr_decode(struct rtp_header *hdr, struct mbuf *mb)
 	hdr->ts   = ntohl(mbuf_read_u32(mb));
 	hdr->ssrc = ntohl(mbuf_read_u32(mb));
 
-	header_len = hdr->cc*sizeof(uint32_t);
+	/* Octets, 4 per word (sizeof(uint32_t) is 2 where char has 16 bits) */
+	header_len = 4u * (size_t)hdr->cc;
 	if (mbuf_get_left(mb) < header_len)
 		return EBADMSG;
 
@@ -140,10 +142,12 @@ int rtp_hdr_decode(struct rtp_header *hdr, struct mbuf *mb)
 		hdr->x.type = ntohs(mbuf_read_u16(mb));
 		hdr->x.len  = ntohs(mbuf_read_u16(mb));
 
-		if (mbuf_get_left(mb) < hdr->x.len*sizeof(uint32_t))
+		/* In 32 bits: up to 262,140 octets, past a 16-bit size_t */
+		x_len = 4ul * hdr->x.len;
+		if ((uint32_t)mbuf_get_left(mb) < x_len)
 			return EBADMSG;
 
-		mb->pos += hdr->x.len*sizeof(uint32_t);
+		mb->pos += (size_t)x_len;
 	}
 
 	return 0;
