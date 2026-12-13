@@ -81,7 +81,8 @@ static int write_padded(const char *p, size_t sz, size_t pad, char pch,
 }
 
 
-static uint32_t local_itoa(char *buf, uint64_t n, uint8_t base, bool uc)
+static uint32_t local_itoa(char *buf, unsigned long long n, uint8_t base,
+			   bool uc)
 {
 	char c, *p = buf + (NUM_SIZE - 1);
 	uint32_t len = 1;
@@ -89,8 +90,8 @@ static uint32_t local_itoa(char *buf, uint64_t n, uint8_t base, bool uc)
 
 	*p = '\0';
 	do {
-		const uint64_t dv  = n / base;
-		const uint64_t mul = dv * base;
+		const unsigned long long dv  = n / base;
+		const unsigned long long mul = dv * base;
 
 		c = (char)(n - mul);
 
@@ -163,8 +164,8 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 	va_list *apl;
 	int err = 0;
 	void *ptr;
-	uint64_t n;
-	int64_t sn;
+	unsigned long long n;
+	signed long long sn;
 	bool uc = false;
 #ifndef GX_RE_SUBSET
 	double dbl;
@@ -505,9 +506,15 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 				break;
 			}
 
+#ifdef GX_RE_SUBSET
+			/* Unknown, or left out (%f, %L): its argument can't
+			 * be skipped, so later ones would be read wrong. */
+			err = EINVAL;
+#else
 			ch = '?';
 
 			err |= vph(&ch, 1, arg);
+#endif
 			break;
 		}
 
