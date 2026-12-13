@@ -23,7 +23,8 @@ struct rtp_header {
 	uint8_t  pt;        /**< Payload type           */
 	uint16_t seq;       /**< Sequence number        */
 	uint32_t ts;        /**< Timestamp              */
-	uint64_t ts_arrive; /**< Arrival Timestamp      */
+	uint32_t ts_arrive; /**< Arrival Timestamp in RTP clock units,
+				  wrapping like ts */
 	uint32_t ssrc;      /**< Synchronization source */
 	uint32_t csrc[16];  /**< Contributing sources   */
 	struct {
@@ -288,7 +289,7 @@ int   rtp_encode_seq(struct rtp_sock *rs, uint16_t seq, bool ext, bool marker,
 int   rtp_decode(struct rtp_sock *rs, struct mbuf *mb, struct rtp_header *hdr);
 #ifdef GX_RE_SUBSET
 int   rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
-	       bool marker, uint8_t pt, uint32_t ts, uint64_t jfs_rt,
+	       bool marker, uint8_t pt, uint32_t ts, uint32_t jfs_rt,
 	       struct mbuf *mb);
 void *rtp_sock(const struct rtp_sock *rs);
 void *rtcp_sock(const struct rtp_sock *rs);
