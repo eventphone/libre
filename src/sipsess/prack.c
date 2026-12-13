@@ -97,7 +97,8 @@ static void prack_resp_handler(int err, const struct sip_msg *msg, void *arg)
 			return;
 		case 408:
 		case 491:
-			tmr_start(&req->tmr, req->sess->owner ? 3000 : 1000,
+			/* random, as RFC 3261 14.1 */
+			tmr_start(&req->tmr, sipsess_wait_491(req->sess),
 				  tmr_handler, req);
 			return;
 		case 500:
