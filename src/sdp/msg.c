@@ -37,6 +37,7 @@ static int attr_decode_fmtp(struct sdp_media *m, const struct pl *pl)
 static int attr_decode_rtcp(struct sdp_media *m, const struct pl *pl)
 {
 	struct pl port, addr;
+	uint16_t pn;
 	int err = 0;
 
 	if (!m)
@@ -44,10 +45,14 @@ static int attr_decode_rtcp(struct sdp_media *m, const struct pl *pl)
 
 	if (!re_regex(pl->p, pl->l, "[0-9]+ IN IP[46]1 [^ ]+",
 		      &port, NULL, &addr)) {
-		(void)sa_set(&m->raddr_rtcp, &addr, pl_u32(&port));
+		if (pl_port(&port, &pn))
+			return EBADMSG;
+		(void)sa_set(&m->raddr_rtcp, &addr, pn);
 	}
 	else if (!re_regex(pl->p, pl->l, "[0-9]+", &port)) {
-		sa_set_port(&m->raddr_rtcp, pl_u32(&port));
+		if (pl_port(&port, &pn))
+			return EBADMSG;
+		sa_set_port(&m->raddr_rtcp, pn);
 	}
 	else
 		err = EBADMSG;
@@ -170,10 +175,15 @@ static int media_decode(struct sdp_media **mp, struct sdp_session *sess,
 {
 	struct pl name, port, proto, fmtv, fmt;
 	struct sdp_media *m;
+	uint16_t pn;
 	int err;
 
 	if (re_regex(pl->p, pl->l, "[a-z]+ [^ ]+ [^ ]+[^]*",
 		     &name, &port, &proto, &fmtv))
+		return EBADMSG;
+
+	/* Digits only, 0 to 65535 */
+	if (pl_port(&port, &pn))
 		return EBADMSG;
 
 	m = list_ledata(*mp ? (*mp)->le.next : sess->medial.head);
@@ -218,11 +228,11 @@ static int media_decode(struct sdp_media **mp, struct sdp_session *sess,
 	}
 
 	m->raddr = sess->raddr;
-	sa_set_port(&m->raddr, m->uproto ? 0 : pl_u32(&port));
+	sa_set_port(&m->raddr, m->uproto ? 0 : pn);
 
 	m->rdir = sess->rdir;
 
-	if (!pl_u32(&port))
+	if (!pn)
 		m->rdir = SDP_INACTIVE;
 
 	*mp = m;

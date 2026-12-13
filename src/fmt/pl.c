@@ -285,6 +285,40 @@ uint32_t pl_u32(const struct pl *pl)
 
 
 /**
+ * Convert a pointer-length object to a port number, 0 to 65535
+ *
+ * @param pl   Pointer-length object with decimal digits only
+ * @param port Returned port number
+ *
+ * @return 0 if success, EINVAL if not a number, ERANGE if above 65535
+ */
+int pl_port(const struct pl *pl, uint16_t *port)
+{
+	uint32_t v = 0;
+	size_t i;
+
+	if (!pl || !pl->p || !pl->l || !port)
+		return EINVAL;
+
+	for (i = 0; i < pl->l; i++) {
+
+		const char ch = pl->p[i];
+
+		if (ch < '0' || ch > '9')
+			return EINVAL;
+
+		v = v * 10 + (uint32_t)(ch - '0');
+		if (v > 65535u)
+			return ERANGE;
+	}
+
+	*port = (uint16_t)v;
+
+	return 0;
+}
+
+
+/**
  * Convert a hex pointer-length object to a numeric 32-bit value
  *
  * @param pl Pointer-length object

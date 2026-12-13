@@ -303,6 +303,7 @@ void sa_set_port(struct sa *sa, uint16_t port)
 int sa_decode(struct sa *sa, const char *str, size_t len)
 {
 	struct pl addr, port, pl;
+	uint16_t pn;
 	const char *c;
 
 	if (!sa || !str || !len)
@@ -333,7 +334,10 @@ int sa_decode(struct sa *sa, const char *str, size_t len)
 	port.p = ++c;
 	port.l = len + str - c;
 
-	return sa_set(sa, &addr, pl_u32(&port));
+	if (pl_port(&port, &pn))
+		return EINVAL;
+
+	return sa_set(sa, &addr, pn);
 }
 
 
