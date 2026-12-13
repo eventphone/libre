@@ -598,10 +598,13 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 
 		err = sip_msg_decode(&msg, conn->mb);
 		if (err) {
-			/* headers still without their end */
+			/* eoh_found() saw the blank line, so a message
+			 * the decoder still finds unfinished is malformed (no
+			 * start line, or the blank line right after it):
+			 * waiting for more decoded it again after every
+			 * segment, in time quadratic or worse */
 			if (err == ENODATA)
-				err = ((uint32_t)mbuf_get_left(conn->mb) >
-				       TCP_MSG_MAX) ? EOVERFLOW : 0;
+				err = EBADMSG;
 			break;
 		}
 
