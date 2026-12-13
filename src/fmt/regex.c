@@ -362,12 +362,12 @@ int re_regex(const char *ptr, size_t len, const char *expr, ...)
 			/* Match 0 or more times */
 			if ('*' == *ep) {
 				nmin = 0;
-				nmax = -1;
+				nmax = UINT32_MAX;
 			}
 			/* Match 1 or more times */
 			else if ('+' == *ep) {
 				nmin = 1;
-				nmax = -1;
+				nmax = UINT32_MAX;
 			}
 			/* Match exactly n times */
 			else if ('1' <= *ep && *ep <= '9') {
