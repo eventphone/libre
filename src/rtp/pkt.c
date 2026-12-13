@@ -255,9 +255,10 @@ int rtcp_vencode(struct mbuf *mb, enum rtcp_type type, uint32_t count,
 	if (err)
 		return err;
 
-	/* Encode RTCP Header */
+	/* Encode RTCP Header: the length in 32-bit words (/ 4, not
+	 * sizeof(uint32_t), which is 2 where a char has 16 bits) */
 	mb->pos = pos;
-	len = (uint16_t)((mb->end - pos - RTCP_HDR_SIZE)/sizeof(uint32_t));
+	len = (uint16_t)((mb->end - pos - RTCP_HDR_SIZE) / 4u);
 	err = rtcp_hdr_encode(mb, count, type, len);
 	if (err)
 		return err;
