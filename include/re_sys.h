@@ -65,10 +65,23 @@ uint64_t sys_ntohll(uint64_t v);
 /* Random */
 uint16_t rand_u16(void);
 uint32_t rand_u32(void);
+#ifndef GX_RE_SUBSET
 uint64_t rand_u64(void);
+#endif
 char     rand_char(void);
 void     rand_str(char *str, size_t size);
 void     rand_bytes(uint8_t *p, size_t size);
+
+/**
+ * Fill a random identifier, first half first
+ *
+ * @param rid Identifier to fill
+ */
+static inline void rand_rid(struct re_rid *rid)
+{
+	rid->hi = rand_u32();
+	rid->lo = rand_u32();
+}
 
 
 /* File-System */

@@ -425,3 +425,11 @@ typedef int re_sock_t;
 		}                                                             \
 	}                                                                     \
 	(val) = va_arg((ap), type)
+
+
+/** 64 random bits for identifiers, as two 32-bit halves, so that no
+ * 64-bit type is needed (rand_rid() in re_sys.h, %H with re_rid_print()) */
+struct re_rid {
+	uint32_t hi;  /**< First 32 bits  */
+	uint32_t lo;  /**< Second 32 bits */
+};

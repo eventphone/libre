@@ -328,7 +328,7 @@ int sip_msg_decode(struct sip_msg **msgp, struct mbuf *mb)
 	if (err)
 		goto out;
 
-	msg->tag = rand_u64();
+	rand_rid(&msg->tag);
 	msg->mb  = mem_ref(mb);
 	msg->req = (0 == pl_strcmp(&z, "SIP/2.0"));
 
