@@ -312,7 +312,7 @@ int httpauth_digest_make_response(struct httpauth_digest_resp **presp,
 	pl_set_str(&resp->uri, path);
 	resp->qop = chall->qop;
 
-	err = mbuf_printf(mb, "%x", (uint32_t)re_atomic_rlx(&nc));
+	err = mbuf_printf(mb, "%lx", (unsigned long)re_atomic_rlx(&nc));
 	err |= mbuf_write_u8(mb, 0);
 	if (err)
 		goto out;
@@ -320,7 +320,7 @@ int httpauth_digest_make_response(struct httpauth_digest_resp **presp,
 	/* Client nonce should change, so we use random value. */
 	cnonce = rand_u32();
 	p1 = mb->pos;
-	err = mbuf_printf(mb, "%x", cnonce);
+	err = mbuf_printf(mb, "%lx", (unsigned long)cnonce);
 	err |= mbuf_write_u8(mb, 0);
 	if (err)
 		goto out;
@@ -339,8 +339,8 @@ int httpauth_digest_make_response(struct httpauth_digest_resp **presp,
 	if (0 == pl_strcmp(&chall->algorithm, "MD5-sess")) {
 		/* HA1 = MD5(HA1:nonce:cnonce) */
 		p2 = mb->pos;
-		err = mbuf_printf(mb, "%w:%r:%x", ha1, sizeof(ha1),
-				&resp->nonce, cnonce);
+		err = mbuf_printf(mb, "%w:%r:%lx", ha1, sizeof(ha1),
+				&resp->nonce, (unsigned long)cnonce);
 		if (err)
 			goto out;
 
@@ -382,9 +382,10 @@ int httpauth_digest_make_response(struct httpauth_digest_resp **presp,
 	if (0 == pl_strcmp(&resp->qop, "auth-int") ||
 			0 == pl_strcmp(&resp->qop, "auth")) {
 	/* response = MD5(HA1:nonce:nonceCount:cnonce:qop:HA2) */
-		err = mbuf_printf(mb, "%w:%r:%x:%x:%r:%w",
+		err = mbuf_printf(mb, "%w:%r:%lx:%lx:%r:%w",
 				ha1, sizeof(ha1), &resp->nonce,
-				(uint32_t)re_atomic_rlx(&nc), cnonce,
+				(unsigned long)re_atomic_rlx(&nc),
+				(unsigned long)cnonce,
 				&resp->qop, ha2, sizeof(ha2));
 	}
 	else {
@@ -913,8 +914,9 @@ static int digest_response(struct httpauth_digest_enc_resp *resp,
 	mbuf_rewind(mb);
 
 	if (str_str(resp->algorithm, "-sess")) {
-		err = mbuf_printf(mb, "%w:%s:%08x",
-			hash1, resp->hash_length, resp->nonce, resp->cnonce);
+		err = mbuf_printf(mb, "%w:%s:%08lx",
+			hash1, resp->hash_length, resp->nonce,
+			(unsigned long)resp->cnonce);
 		if (err)
 			goto out;
 
@@ -924,9 +926,9 @@ static int digest_response(struct httpauth_digest_enc_resp *resp,
 
 	/* DIGEST */
 	if (str_isset(resp->qop)) {
-		err = mbuf_printf(mb, "%w:%s:%08x:%08x:%s:%w",
-			hash1, resp->hash_length, resp->nonce, resp->nc,
-			resp->cnonce, resp->qop, hash2, resp->hash_length);
+		err = mbuf_printf(mb, "%w:%s:%08lx:%08lx:%s:%w",
+			hash1, resp->hash_length, resp->nonce,
+			(unsigned long)resp->nc, (unsigned long)resp->cnonce, resp->qop, hash2, resp->hash_length);
 	}
 	else {
 		err = mbuf_printf(mb, "%w:%s:%w", hash1, resp->hash_length,
@@ -983,8 +985,9 @@ int httpauth_digest_response_print(struct re_printf *pf,
 	if (str_isset(resp->algorithm))
 		err |= re_hprintf(pf, ", algorithm=%s", resp->algorithm);
 	if (str_isset(resp->qop))
-		err |= re_hprintf(pf, ", qop=%s, cnonce=\"%08x\", nc=\"%08x\"",
-			resp->qop, resp->cnonce, resp->nc);
+		err |= re_hprintf(pf, ", qop=%s, cnonce=\"%08lx\", nc=\"%08lx\"",
+			resp->qop, (unsigned long)resp->cnonce,
+			(unsigned long)resp->nc);
 
 	if (resp->userhash)
 		err |= re_hprintf(pf, ", userhash=true");

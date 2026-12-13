@@ -445,10 +445,10 @@ static bool debug_handler(struct le *le, void *arg)
 	uint32_t *last_np = arg;
 
 
-	(void)re_fprintf(stderr, "  %p: nrefs=%-2u", p,
-		(uint32_t)re_atomic_rlx(&m->nrefs));
+	(void)re_fprintf(stderr, "  %p: nrefs=%-2lu", p,
+		(unsigned long)re_atomic_rlx(&m->nrefs));
 
-	(void)re_fprintf(stderr, " size=%-7u", m->size);
+	(void)re_fprintf(stderr, " size=%-7lu", (unsigned long)m->size);
 
 	(void)re_fprintf(stderr, " [");
 
@@ -500,7 +500,7 @@ void mem_debug(void)
 	if (!n)
 		return;
 
-	DEBUG_WARNING("Possible memory leaks (%u):\n", n);
+	DEBUG_WARNING("Possible memory leaks (%lu):\n", (unsigned long)n);
 
 	mem_lock();
 	(void)list_apply(&meml, true, debug_handler, NULL);
@@ -529,7 +529,8 @@ void mem_debug_tail(uint32_t last_n)
 	if (!n)
 		return;
 
-	DEBUG_WARNING("Possible Memory leaks (%u/%u) :\n", last_n, n);
+	DEBUG_WARNING("Possible Memory leaks (%lu/%lu) :\n",
+		      (unsigned long)last_n, (unsigned long)n);
 
 	mem_lock();
 	(void)list_apply(&meml, false, debug_handler, &last_n);
@@ -588,7 +589,8 @@ int mem_status(struct re_printf *pf, void *unused)
 			  stat.blocks_cur, stat.bytes_cur,
 			  stat.bytes_cur
 			  + (stat.blocks_cur * (size_t)mem_header_size));
-	err |= re_hprintf(pf, " Total %u blocks allocated\n", c);
+	err |= re_hprintf(pf, " Total %lu blocks allocated\n",
+			  (unsigned long)c);
 
 	return err;
 #else

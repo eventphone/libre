@@ -440,8 +440,8 @@ static int media_encode(const struct sdp_media *m, struct mbuf *mb, bool offer)
 		if (m->lbwv[i] < 0)
 			continue;
 
-		err |= mbuf_printf(mb, "b=%s:%i\r\n",
-				   sdp_bandwidth_name(i), m->lbwv[i]);
+		err |= mbuf_printf(mb, "b=%s:%li\r\n",
+				   sdp_bandwidth_name(i), (long)m->lbwv[i]);
 	}
 
 	for (le=m->lfmtl.head; le; le=le->next) {
@@ -457,8 +457,9 @@ static int media_encode(const struct sdp_media *m, struct mbuf *mb, bool offer)
 		if ((str_ncmp(m->proto, "RTP/", 4) == 0) ||
 				(str_str(m->proto, "/RTP/") != NULL)) {
 
-			err |= mbuf_printf(mb, "a=rtpmap:%s %s/%u",
-					   fmt->id, fmt->name, fmt->srate);
+			err |= mbuf_printf(mb, "a=rtpmap:%s %s/%lu",
+					   fmt->id, fmt->name,
+					   (unsigned long)fmt->srate);
 
 			if (fmt->ch > 1)
 				err |= mbuf_printf(mb, "/%u", fmt->ch);
@@ -524,8 +525,9 @@ int sdp_encode(struct mbuf **mbp, struct sdp_session *sess, bool offer)
 
 	ipver = sa_af(&sess->laddr) == AF_INET ? 4 : 6;
 	err  = mbuf_printf(mb, "v=%u\r\n", SDP_VERSION);
-	err |= mbuf_printf(mb, "o=- %u %u IN IP%d %j\r\n",
-			   sess->id, sess->ver++, ipver, &sess->laddr);
+	err |= mbuf_printf(mb, "o=- %lu %lu IN IP%d %j\r\n",
+			   (unsigned long)sess->id, (unsigned long)sess->ver++,
+			   ipver, &sess->laddr);
 	err |= mbuf_write_str(mb, "s=-\r\n");
 	err |= mbuf_printf(mb, "c=IN IP%d %j\r\n", ipver, &sess->laddr);
 
@@ -534,8 +536,8 @@ int sdp_encode(struct mbuf **mbp, struct sdp_session *sess, bool offer)
 		if (sess->lbwv[i] < 0)
 			continue;
 
-		err |= mbuf_printf(mb, "b=%s:%i\r\n",
-				   sdp_bandwidth_name(i), sess->lbwv[i]);
+		err |= mbuf_printf(mb, "b=%s:%li\r\n",
+				   sdp_bandwidth_name(i), (long)sess->lbwv[i]);
 	}
 
 	err |= mbuf_write_str(mb, "t=0 0\r\n");

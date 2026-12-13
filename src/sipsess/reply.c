@@ -264,7 +264,7 @@ int sipsess_reply_1xx(struct sipsess *sess, const struct sip_msg *msg,
 		sess->rel_seq = sess->rel_seq ? sess->rel_seq+1 : rand_u16();
 		reply->rel_seq = sess->rel_seq;
 		re_snprintf(rseq_header, sizeof(rseq_header),
-					"%d", reply->rel_seq);
+					"%lu", (unsigned long)reply->rel_seq);
 	}
 
 	err = sip_treplyf(&sess->st, &reply->mb, sess->sip,

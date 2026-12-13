@@ -133,8 +133,9 @@ static int prack_request(struct sipsess_prack *prack)
 	if (!req || req->tmr.th)
 		return EINVAL;
 
-	err = re_snprintf(rack_header, sizeof(rack_header), "%d %d %s",
-			  prack->rseq, prack->cseq, prack->met);
+	err = re_snprintf(rack_header, sizeof(rack_header), "%lu %lu %s",
+			  (unsigned long)prack->rseq,
+			  (unsigned long)prack->cseq, prack->met);
 	if (err == -1)
 		return err;
 

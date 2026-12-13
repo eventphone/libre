@@ -137,8 +137,8 @@ static int mkdigest(struct mbuf **digestp, const struct realm *realm,
 
 	if (realm->qop)
 		err = digest_printf(
-			mbuf_buf(digest), "%w:%s:%08x:%H:auth:%w", ha1,
-			h_size, realm->nonce, realm->nc,
+			mbuf_buf(digest), "%w:%s:%08lx:%H:auth:%w", ha1,
+			h_size, realm->nonce, (unsigned long)realm->nc,
 			re_rid_print, cnonce,
 			ha2, h_size);
 	else
@@ -372,7 +372,8 @@ int sip_auth_encode(struct mbuf *mb, struct sip_auth *auth, const char *met,
 			err |= mbuf_printf(mb, ", cnonce=\"%H\"",
 					   re_rid_print, &cnonce);
 			err |= mbuf_write_str(mb, ", qop=auth");
-			err |= mbuf_printf(mb, ", nc=%08x", realm->nc);
+			err |= mbuf_printf(mb, ", nc=%08lx",
+					   (unsigned long)realm->nc);
 		}
 
 		++realm->nc;

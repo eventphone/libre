@@ -256,7 +256,8 @@ int hash_debug(struct re_printf *pf, struct hash *h)
 	if (!h)
 		return EINVAL;
 
-	err = re_hprintf(pf, "hash (bsize %u) list entries:\n", h->bsize);
+	err = re_hprintf(pf, "hash (bsize %lu) list entries:\n",
+			 (unsigned long)h->bsize);
 	for (i = 0; i < h->bsize; i++) {
 		struct le *he = hash_list_idx(h, i)->head;
 
@@ -267,7 +268,8 @@ int hash_debug(struct re_printf *pf, struct hash *h)
 		if (!c)
 			continue;
 
-		err |= re_hprintf(pf, "  [%u]: %u\n", i, c);
+		err |= re_hprintf(pf, "  [%lu]: %lu\n", (unsigned long)i,
+				  (unsigned long)c);
 	}
 
 	return err;

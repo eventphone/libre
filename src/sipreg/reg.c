@@ -461,12 +461,12 @@ static int send_handler(enum sip_transp tp, struct sa *src,
 			return err;
 	}
 
-	err = mbuf_printf(mb, "Contact: <sip:%s@%J%s%s%s>;expires=%u%s%s",
+	err = mbuf_printf(mb, "Contact: <sip:%s@%J%s%s%s>;expires=%lu%s%s",
 			  reg->cuser, contact_addr(reg),
 			  sip_transp_param(reg->tp),
 			  reg->cparams ? ";" : "",
 			  reg->cparams ? reg->cparams : "",
-			  reg->expires,
+			  (unsigned long)reg->expires,
 			  reg->params ? ";" : "",
 			  reg->params ? reg->params : "");
 
