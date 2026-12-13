@@ -4,7 +4,7 @@
  * Copyright (C) 2010 Creytiv.com
  * Copyright (C) 2022 Sebastian Reimers
  */
-#ifndef WIN32
+#if !defined(WIN32) && !defined(GX_RE_SUBSET)
 #include <arpa/inet.h>
 #include <netdb.h>
 #endif
@@ -835,6 +835,7 @@ static bool query_cache_handler(struct dns_query *q)
 }
 
 
+#ifndef GX_RE_SUBSET
 static bool getaddr_dup(struct le *le, void *arg)
 {
 	struct dnsrr *r1 = list_ledata(le);
@@ -1021,6 +1022,7 @@ out:
 
 	return err;
 }
+#endif
 
 
 static int query(struct dns_query **qp, struct dnsc *dnsc, uint8_t opcode,
@@ -1038,8 +1040,10 @@ static int query(struct dns_query **qp, struct dnsc *dnsc, uint8_t opcode,
 	if (!dnsc || !name)
 		return EINVAL;
 
+#ifndef GX_RE_SUBSET
 	use_getaddrinfo = dnsc->conf.getaddrinfo &&
 		(type == DNS_TYPE_A || type == DNS_TYPE_AAAA);
+#endif
 
 	if (!srv_available && !use_getaddrinfo)
 		return ENOTSUP;
@@ -1095,6 +1099,7 @@ static int query(struct dns_query **qp, struct dnsc *dnsc, uint8_t opcode,
 		list_init(q->rrlv[i]);
 	}
 
+#ifndef GX_RE_SUBSET
 	if (use_getaddrinfo) {
 		err = query_getaddrinfo(q);
 		if (err)
@@ -1102,6 +1107,7 @@ static int query(struct dns_query **qp, struct dnsc *dnsc, uint8_t opcode,
 
 		goto out;
 	}
+#endif
 
 	if (proto == IPPROTO_TCP)
 		q->mb.pos += 2;

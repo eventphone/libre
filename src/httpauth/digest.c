@@ -32,6 +32,7 @@ static const struct pl param_stale     = PL("stale");
 /* Challenge fields */
 static const struct pl param_domain    = PL("domain");
 
+#ifndef GX_RE_SUBSET
 /* Response fields  */
 static const struct pl param_response  = PL("response");
 static const struct pl param_uri       = PL("uri");
@@ -39,6 +40,7 @@ static const struct pl param_username  = PL("username");
 /* static const struct pl param_userstar  = PL("username*"); future use */
 static const struct pl param_cnonce    = PL("cnonce");
 static const struct pl param_nc        = PL("nc");
+#endif
 
 /* Optional fields  */
 static const struct pl param_charset   = PL("charset");
@@ -71,6 +73,7 @@ static void challenge_decode(const struct pl *name, const struct pl *val,
 }
 
 
+#ifndef GX_RE_SUBSET
 static void algorithm_decode(struct httpauth_digest_resp *resp,
 	const struct pl *val)
 {
@@ -114,6 +117,7 @@ static void response_decode(const struct pl *name, const struct pl *val,
 	else if (!pl_casecmp(name, &param_userhash))
 		resp->userhash = *val;
 }
+#endif
 
 
 static int digest_decode(const struct pl *hval, digest_decode_h *dech,
@@ -140,12 +144,14 @@ static int digest_decode(const struct pl *hval, digest_decode_h *dech,
 }
 
 
+#ifndef GX_RE_SUBSET
 static void response_destructor(void *data)
 {
 	struct httpauth_digest_resp *resp = data;
 
 	mem_deref(resp->mb);
 }
+#endif
 
 
 /**
@@ -177,6 +183,8 @@ int httpauth_digest_challenge_decode(struct httpauth_digest_chall *chall,
 }
 
 
+/* Only challenge decoding is used by the SIP client (sip/auth.c). */
+#ifndef GX_RE_SUBSET
 /**
  * Decode a Digest response
  *
@@ -1162,3 +1170,4 @@ out:
 
 	return err;
 }
+#endif /* GX_RE_SUBSET */

@@ -56,6 +56,7 @@ int sa_set(struct sa *sa, const struct pl *addr, uint16_t port)
 }
 
 
+#ifndef GX_RE_SUBSET
 int sa_addrinfo(const char *addr, struct sa *sa)
 {
 	struct addrinfo *res, *res0 = NULL;
@@ -81,6 +82,7 @@ int sa_addrinfo(const char *addr, struct sa *sa)
 	freeaddrinfo(res0);
 	return err;
 }
+#endif
 
 
 /**
@@ -109,9 +111,11 @@ int sa_pton(const char *addr, struct sa *sa)
 			 sizeof(sa->u.un.sun_path));
 	}
 #endif
+#ifndef GX_RE_SUBSET
 	else if (!strncmp(addr, "fe80:", 5) && strrchr(addr, '%')) {
 		err = sa_addrinfo(addr, sa);
 	}
+#endif
 	else if (inet_pton(AF_INET6, addr, &sa->u.in6.sin6_addr) > 0) {
 
 		if (IN6_IS_ADDR_V4MAPPED(&sa->u.in6.sin6_addr)) {

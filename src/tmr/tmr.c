@@ -227,6 +227,7 @@ uint64_t tmr_jiffies(void)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Obtain the current realtime wallclock time in microseconds since UNIX epoch
  *
@@ -256,8 +257,10 @@ uint64_t tmr_jiffies_rt_usec(void)
 
 	return jfs_rt;
 }
+#endif
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Modifies the timespec object to current calendar time (TIME_UTC)
  *
@@ -293,6 +296,7 @@ int tmr_timespec_get(struct timespec *tp, uint64_t offset)
 
 	return 0;
 }
+#endif
 
 
 /**

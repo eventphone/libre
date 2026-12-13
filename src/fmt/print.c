@@ -4,7 +4,9 @@
  * Copyright (C) 2010 Creytiv.com
  */
 #include <string.h>
+#ifndef GX_RE_SUBSET
 #include <math.h>
+#endif
 #include <re_types.h>
 #include <re_sa.h>
 #include <re_fmt.h>
@@ -35,7 +37,9 @@ enum length_modifier {
 	LENMOD_NONE      = 0,
 	LENMOD_LONG      = 1,
 	LENMOD_LONG_LONG = 2,
+#ifndef GX_RE_SUBSET
 	LENMOD_INT64     = 3,
+#endif
 	LENMOD_SIZE      = 42,
 };
 
@@ -106,6 +110,8 @@ static uint32_t local_itoa(char *buf, uint64_t n, uint8_t base, bool uc)
 }
 
 
+/* No floating point in the firmware: %f is left out. */
+#ifndef GX_RE_SUBSET
 static size_t local_ftoa(char *buf, double n, size_t dp)
 {
 	char *p = buf;
@@ -134,6 +140,7 @@ static size_t local_ftoa(char *buf, double n, size_t dp)
 
 	return p - buf;
 }
+#endif
 
 
 static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
@@ -145,7 +152,10 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 	struct re_printf pf;
 	bool fm = false, plr = false;
 	const struct pl *pl;
-	size_t pad = 0, fpad = -1, len, i;
+	size_t pad = 0, len, i;
+#ifndef GX_RE_SUBSET
+	size_t fpad = -1;
+#endif
 	const char *str, *p = fmt, *p0 = fmt;
 	const struct sa *sa;
 	re_printf_h *ph;
@@ -156,7 +166,9 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 	uint64_t n;
 	int64_t sn;
 	bool uc = false;
+#ifndef GX_RE_SUBSET
 	double dbl;
+#endif
 	int errnum;
 #ifndef RELEASE
 	struct btrace bt;
@@ -176,7 +188,9 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 			pch = ' ';
 			plr = false;
 			pad = 0;
+#ifndef GX_RE_SUBSET
 			fpad = -1;
+#endif
 			lenmod = LENMOD_NONE;
 			uc = false;
 
@@ -198,7 +212,9 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 			break;
 
 		case '.':
+#ifndef GX_RE_SUBSET
 			fpad = pad;
+#endif
 			pad = 0;
 			fm = true;
 			break;
@@ -228,9 +244,11 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 		case 'i':
 			switch (lenmod) {
 
+#ifndef GX_RE_SUBSET
 			case LENMOD_INT64:
 				RE_VA_ARG(ap, sn, int64_t, safe);
 				break;
+#endif
 
 			case LENMOD_SIZE:
 				RE_VA_ARG(ap, sn, ssize_t, safe);
@@ -261,6 +279,7 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 					    vph, arg);
 			break;
 
+#ifndef GX_RE_SUBSET
 		case 'f':
 		case 'F':
 			RE_VA_ARG(ap, dbl, double, safe);
@@ -289,6 +308,7 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 			}
 			break;
 
+#endif
 		case 'H':
 			RE_VA_ARG(ap, ph, re_printf_h *, safe);
 			RE_VA_ARG(ap, ph_arg, void *, safe);
@@ -350,9 +370,11 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 		case 'u':
 			switch (lenmod) {
 
+#ifndef GX_RE_SUBSET
 			case LENMOD_INT64:
 				RE_VA_ARG(ap, n, uint64_t, safe);
 				break;
+#endif
 
 			case LENMOD_SIZE:
 				RE_VA_ARG(ap, n, size_t, safe);
@@ -419,10 +441,12 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 			fm = true;
 			break;
 
+#ifndef GX_RE_SUBSET
 		case 'L':
 			lenmod = LENMOD_INT64;
 			fm = true;
 			break;
+#endif
 
 		case 'j':
 			RE_VA_ARG(ap, sa, struct sa *, safe);
