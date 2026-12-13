@@ -183,7 +183,10 @@ static void destructor(void *arg)
 
 static uint32_t failwait(uint32_t failc)
 {
-	return min(1800, (30 * (1<<min(failc, 6)))) * (500 + rand_u16() % 501);
+	/* In 32 bits: up to 1,800,000 ms; int may have 16 */
+	const uint32_t base = (uint32_t)30 << min(failc, 6);
+
+	return min(base, (uint32_t)1800) * (uint32_t)(500 + rand_u16() % 501);
 }
 
 

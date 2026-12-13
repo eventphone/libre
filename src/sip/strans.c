@@ -168,8 +168,8 @@ static void retransmit_handler(void *arg)
 		       st->mb);
 
 	st->txc++;
-	tmr_start(&st->tmrg, MIN(SIP_T1<<st->txc, SIP_T2), retransmit_handler,
-		  st);
+	tmr_start(&st->tmrg, MIN((uint32_t)SIP_T1 << MIN(st->txc, 16), SIP_T2),
+		  retransmit_handler, st);
 }
 
 
