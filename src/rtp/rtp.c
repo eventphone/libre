@@ -15,7 +15,9 @@
 #include <re_udp.h>
 #include <re_rtp.h>
 #include <re_atomic.h>
+#ifndef GX_RE_SUBSET
 #include "rtcp.h"
+#endif
 
 #define DEBUG_MODULE "rtp"
 #define DEBUG_LEVEL 5
@@ -38,6 +40,10 @@ struct rtp_sock {
 	void *arg;              /**< Handler argument      */
 	struct rtcp_sess *rtcp; /**< RTCP Session          */
 	RE_ATOMIC bool rtcp_mux;  /**< RTP/RTCP multiplexing */
+#ifdef GX_RE_SUBSET
+	unsigned long rtp_dropped;  /**< RTP datagrams rtp_decode() refused */
+	unsigned long rtcp_dropped; /**< Datagrams on the RTCP socket */
+#endif
 };
 
 
@@ -159,6 +165,18 @@ static void destructor(void *data)
 }
 
 
+#ifdef GX_RE_SUBSET
+/* No RTCP session: every datagram on the RTCP socket is counted and
+ * dropped unparsed. */
+static void rtcp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
+{
+	struct rtp_sock *rs = arg;
+
+	(void)src;
+	(void)mb;
+	rs->rtcp_dropped++;
+}
+#else
 static void rtcp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 {
 	struct rtp_sock *rs = arg;
@@ -180,6 +198,7 @@ static void rtcp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 		mem_deref(msg);
 	}
 }
+#endif
 
 
 static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
@@ -188,6 +207,7 @@ static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 	struct rtp_header hdr;
 	int err;
 
+#ifndef GX_RE_SUBSET
 	/* Handle RTCP multiplexed on RTP-port */
 	if (re_atomic_rlx(&rs->rtcp_mux)) {
 		uint8_t pt;
@@ -202,18 +222,24 @@ static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 			return;
 		}
 	}
+#endif
 
 #ifdef RE_RTP_PCAP
 	re_text2pcap_trace("rtp_udp_recv", "RTP", true, mb);
 #endif
 
 	err = rtp_decode(rs, mb, &hdr);
-	if (err)
+	if (err) {
+#ifdef GX_RE_SUBSET
+		rs->rtp_dropped++;
+#endif
 		return;
+	}
 
-
+#ifndef GX_RE_SUBSET
 	if (rs->rtcp)
 		rtcp_sess_rx_rtp(rs->rtcp, &hdr, mbuf_get_left(mb), src);
+#endif
 
 	if (rs->recvh)
 		rs->recvh(src, &hdr, mb, rs->arg);
@@ -323,7 +349,12 @@ int rtp_listen(struct rtp_sock **rsp, int proto, const struct sa *ip,
 
 	/* Optional RTCP */
 	if (enable_rtcp) {
+#ifdef GX_RE_SUBSET
+		/* no RTCP session in the subset */
+		err = ENOTSUP;
+#else
 		err = rtcp_sess_alloc(&rs->rtcp, rs);
+#endif
 		if (err)
 			goto out;
 	}
@@ -349,6 +380,7 @@ int rtp_listen(struct rtp_sock **rsp, int proto, const struct sa *ip,
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Listen on a single port for RTP (no RTCP).
  *
@@ -425,6 +457,7 @@ int rtp_open(struct rtp_sock **rsp, int af)
 
 	return err;
 }
+#endif
 
 
 /**
@@ -568,10 +601,12 @@ int rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
 	if (err)
 		return err;
 
+#ifndef GX_RE_SUBSET
 	if (rs->rtcp) {
 		rtcp_sess_tx_rtp(rs->rtcp, ts, jfs_rt,
 				 mbuf_get_left(mb));
 	}
+#endif
 
 	mb->pos = pos;
 
@@ -583,6 +618,7 @@ int rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Resend an RTP packet to a peer (no rtcp update)
  *
@@ -629,6 +665,7 @@ int rtp_resend(struct rtp_sock *rs, uint16_t seq, const struct sa *dst,
 
 	return udp_send(rs->sock_rtp, dst, mb);
 }
+#endif
 
 
 /**
@@ -696,6 +733,35 @@ uint16_t rtp_sess_seq(const struct rtp_sock *rs)
 }
 
 
+#ifdef GX_RE_SUBSET
+/**
+ * Get the number of datagrams on the RTP socket that rtp_decode() refused
+ *
+ * @param rs RTP Socket
+ *
+ * @return Datagrams dropped before the receive handler
+ */
+unsigned long rtp_rx_dropped(const struct rtp_sock *rs)
+{
+	return rs ? rs->rtp_dropped : 0;
+}
+
+
+/**
+ * Get the number of datagrams the RTCP socket dropped
+ *
+ * @param rs RTP Socket
+ *
+ * @return Datagrams received on the RTCP socket and dropped
+ */
+unsigned long rtp_rtcp_dropped(const struct rtp_sock *rs)
+{
+	return rs ? rs->rtcp_dropped : 0;
+}
+#endif
+
+
+#ifndef GX_RE_SUBSET
 /**
  * Get the RTCP-Session for an RTP/RTCP Socket
  *
@@ -811,3 +877,4 @@ int rtp_debug(struct re_printf *pf, const struct rtp_sock *rs)
 
 	return err;
 }
+#endif
