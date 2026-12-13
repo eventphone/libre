@@ -781,14 +781,14 @@ int dns_rr_print(struct re_printf *pf, const struct dnsrr *rr)
 		break;
 
 	case DNS_TYPE_SOA:
-		err |= re_hprintf(pf, "%s. %s. %u %u %u %u %u",
+		err |= re_hprintf(pf, "%s. %s. %lu %lu %lu %lu %lu",
 				  rr->rdata.soa.mname,
 				  rr->rdata.soa.rname,
-				  rr->rdata.soa.serial,
-				  rr->rdata.soa.refresh,
-				  rr->rdata.soa.retry,
-				  rr->rdata.soa.expire,
-				  rr->rdata.soa.ttlmin);
+				  (unsigned long)rr->rdata.soa.serial,
+				  (unsigned long)rr->rdata.soa.refresh,
+				  (unsigned long)rr->rdata.soa.retry,
+				  (unsigned long)rr->rdata.soa.expire,
+				  (unsigned long)rr->rdata.soa.ttlmin);
 		break;
 
 	case DNS_TYPE_PTR:

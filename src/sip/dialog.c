@@ -572,8 +572,9 @@ int sip_dialog_encode(struct mbuf *mb, struct sip_dialog *dlg, uint32_t cseq,
 
 	err |= mbuf_write_mem(mb, mbuf_buf(dlg->mb), mbuf_get_left(dlg->mb));
 	err |= mbuf_printf(mb, "Call-ID: %s\r\n", dlg->callid);
-	err |= mbuf_printf(mb, "CSeq: %u %s\r\n", strcmp(met, "ACK") ?
-			   dlg->lseq++ : cseq, met);
+	err |= mbuf_printf(mb, "CSeq: %lu %s\r\n",
+			   (unsigned long)(strcmp(met, "ACK") ?
+					   dlg->lseq++ : cseq), met);
 
 	return err;
 }

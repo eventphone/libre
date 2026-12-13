@@ -253,8 +253,9 @@ int sdp_format_debug(struct re_printf *pf, const struct sdp_format *fmt)
 	err = re_hprintf(pf, "%3s", fmt->id);
 
 	if (fmt->name)
-		err |= re_hprintf(pf, " %s/%u/%u",
-				  fmt->name, fmt->srate, fmt->ch);
+		err |= re_hprintf(pf, " %s/%lu/%u",
+				  fmt->name, (unsigned long)fmt->srate,
+				  fmt->ch);
 
 	if (fmt->params)
 		err |= re_hprintf(pf, " (%s)", fmt->params);
