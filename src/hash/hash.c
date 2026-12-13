@@ -250,13 +250,14 @@ uint32_t hash_valid_size(uint32_t size)
  */
 int hash_debug(struct re_printf *pf, struct hash *h)
 {
+	uint32_t i;
 	int err;
 
 	if (!h)
 		return EINVAL;
 
 	err = re_hprintf(pf, "hash (bsize %u) list entries:\n", h->bsize);
-	for (uint32_t i = 0; i < h->bsize; i++) {
+	for (i = 0; i < h->bsize; i++) {
 		struct le *he = hash_list_idx(h, i)->head;
 
 		if (!he)
