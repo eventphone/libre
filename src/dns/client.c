@@ -71,6 +71,8 @@ struct dns_query {
 	const struct sa *srvv;
 	const uint32_t *srvc;
 	struct tcpconn *tc;
+	struct udp_sock *us;   /* own socket, random port (RFC 5452) */
+	struct udp_sock *us6;
 	struct dnsc *dnsc;     /* parent  */
 	struct dns_query **qp; /* app ref */
 	uint32_t ntx;
@@ -101,8 +103,6 @@ struct dnsc {
 	struct hash *ht_query;
 	struct hash *ht_query_cache;
 	struct hash *ht_tcpconn;
-	struct udp_sock *us;
-	struct udp_sock *us6;
 	struct sa srvv[SRVC_MAX];
 	uint32_t srvc;
 };
@@ -143,6 +143,8 @@ static void query_abort(struct dns_query *q)
 		q->tc = mem_deref(q->tc);
 	}
 
+	q->us = mem_deref(q->us);
+	q->us6 = mem_deref(q->us6);
 	tmr_cancel(&q->tmr);
 	hash_unlink(&q->le);
 }
@@ -230,7 +232,9 @@ static void ttl_timeout_handler(void *arg)
 }
 
 
-static int reply_recv(struct dnsc *dnsc, struct mbuf *mb)
+/* expect: the query whose socket received the reply (UDP), or NULL */
+static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
+		      const struct dns_query *expect)
 {
 	struct dns_query *q = NULL;
 	uint32_t nv[3];
@@ -264,7 +268,7 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb)
 
 	q = list_ledata(hash_lookup(dnsc->ht_query, hash_joaat_str_ci(dq.name),
 				    query_cmp_handler, &dq));
-	if (!q) {
+	if (!q || (expect && q != expect)) {
 		err = ENOENT;
 		goto out;
 	}
@@ -369,10 +373,59 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb)
 }
 
 
+/* A reply counts only from a server the query was sent to: address and
+ * port (RFC 5452 9.1) */
+static bool reply_src_ok(const struct dns_query *q, const struct sa *src)
+{
+	uint32_t i, n = MIN(q->ntx, *q->srvc);
+
+	for (i = 0; i < n; i++) {
+		if (sa_cmp(&q->srvv[i], src, SA_ALL))
+			return true;
+	}
+
+	return false;
+}
+
+
 static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 {
-	(void)src;
-	(void)reply_recv(arg, mb);
+	struct dns_query *q = arg;
+	struct udp_sock *us;
+
+	if (!reply_src_ok(q, src))
+		return;
+
+	/* The query may end (and close its socket) in reply_recv() */
+	us = mem_ref(sa_af(src) == AF_INET6 ? q->us6 : q->us);
+	(void)reply_recv(q->dnsc, mb, q);
+	mem_deref(us);
+}
+
+
+/* Opens the query's socket for af on a random port from 1,024 up (RFC
+ * 5452 9.2, RFC 6056), once. -> 0 or an errno value */
+static int query_udp_open(struct dns_query *q, int af, struct udp_sock **usp)
+{
+	struct sa laddr;
+	unsigned int i;
+	int err = EADDRINUSE;
+
+	if (*usp)
+		return 0;
+
+	for (i = 0; i < 8 && err == EADDRINUSE; i++) {
+		uint16_t port = (uint16_t)(1024u + rand_u16() % 64512u);
+
+		err = sa_set_str(&laddr, af == AF_INET6 ? "::" : "0.0.0.0",
+				 port);
+		if (err)
+			return err;
+
+		err = udp_listen(usp, &laddr, udp_recv_handler, q);
+	}
+
+	return err;
 }
 
 
@@ -418,7 +471,7 @@ static void tcp_recv_handler(struct mbuf *mbrx, void *arg)
 
 	mb->pos = 0;
 
-	err = reply_recv(tc->dnsc, mb);
+	err = reply_recv(tc->dnsc, mb, NULL);
 	if (err)
 		goto error;
 
@@ -672,16 +725,21 @@ static int send_udp(struct dns_query *q)
 		switch (sa_af(srv)) {
 
 		case AF_INET:
-			us = q->dnsc->us;
+			err = query_udp_open(q, AF_INET, &q->us);
+			us = q->us;
 			break;
 
 		case AF_INET6:
-			us = q->dnsc->us6;
+			err = query_udp_open(q, AF_INET6, &q->us6);
+			us = q->us6;
 			break;
 
 		default:
 			continue;
 		}
+
+		if (err)
+			continue;
 
 		q->mb.pos = 0;
 		err = udp_send(us, srv, &q->mb);
@@ -1204,8 +1262,6 @@ static void dnsc_destructor(void *data)
 	mem_deref(dnsc->ht_tcpconn);
 	mem_deref(dnsc->ht_query);
 	mem_deref(dnsc->ht_query_cache);
-	mem_deref(dnsc->us6);
-	mem_deref(dnsc->us);
 }
 
 
@@ -1223,8 +1279,6 @@ int dnsc_alloc(struct dnsc **dcpp, const struct dnsc_conf *conf,
 	       const struct sa *srvv, uint32_t srvc)
 {
 	struct dnsc *dnsc;
-	struct sa laddr;
-	struct sa laddr6;
 	int err;
 
 	if (!dcpp)
@@ -1243,14 +1297,7 @@ int dnsc_alloc(struct dnsc **dcpp, const struct dnsc_conf *conf,
 	if (err)
 		goto out;
 
-	sa_set_str(&laddr, "0.0.0.0", 0);
-	err  = udp_listen(&dnsc->us, &laddr, udp_recv_handler, dnsc);
-
-	sa_set_str(&laddr6, "::", 0);
-	err &= udp_listen(&dnsc->us6, &laddr6, udp_recv_handler, dnsc);
-
-	if (err)
-		goto out;
+	/* Each query opens its own UDP socket (query_udp_open()) */
 
 	err = hash_alloc(&dnsc->ht_query, dnsc->conf.query_hash_size);
 	if (err)
