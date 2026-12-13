@@ -36,6 +36,7 @@ struct sip_auth {
 	void *arg;
 	bool ref;
 	int err;
+	bool taken;	/* a challenge of this response taken */
 };
 
 
@@ -193,10 +194,11 @@ static bool auth_handler(const struct sip_hdr *hdr, const struct sip_msg *msg,
 	if (!pl_isset(&ch.algorithm))
 		pl_set_str(&ch.algorithm, "MD5");
 
+	/* passed over; refused only if nothing else is offered */
 	if (pl_strcasecmp(&ch.algorithm, "md5") &&
 	    pl_strcasecmp(&ch.algorithm, "sha-256")) {
-		err = ENOSYS;
-		goto out;
+		auth->err = ENOSYS;
+		return false;
 	}
 
 	/* One answer per realm. Of several challenges for it, SHA-256 is
@@ -283,6 +285,7 @@ out:
 		return true;
 	}
 
+	auth->taken = true;
 	return false;
 }
 
@@ -300,6 +303,9 @@ int sip_auth_authenticate(struct sip_auth *auth, const struct sip_msg *msg)
 	if (!auth || !msg)
 		return EINVAL;
 
+	auth->err = 0;
+	auth->taken = false;
+
 	if (sip_msg_hdr_apply(msg, true, SIP_HDR_WWW_AUTHENTICATE,
 			      auth_handler, auth))
 		return auth->err;
@@ -308,7 +314,8 @@ int sip_auth_authenticate(struct sip_auth *auth, const struct sip_msg *msg)
 			      auth_handler, auth))
 		return auth->err;
 
-	return 0;
+	/* ENOSYS if every challenge had an unsupported algorithm */
+	return auth->taken ? 0 : auth->err;
 }
 
 
