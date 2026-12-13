@@ -50,9 +50,9 @@ void sip_keepalive_signal(struct list *kal, int err)
 }
 
 
-uint64_t sip_keepalive_wait(uint32_t interval)
+re_msec_t sip_keepalive_wait(uint32_t interval)
 {
-	return (uint64_t) interval * (800 + rand_u16() % 201);
+	return (re_msec_t) interval * (800 + rand_u16() % 201);
 }
 
 

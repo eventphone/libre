@@ -23,7 +23,7 @@ struct tmr {
 	RE_ATOMIC uintptr_t llock; /**< List Mutex lock     */
 	tmr_h *th;		   /**< Timeout handler     */
 	void *arg;		   /**< Handler argument    */
-	uint64_t jfs;		   /**< Jiffies for timeout */
+	re_msec_t jfs;		   /**< Jiffies for timeout */
 	const char *file;
 	int line;
 };
@@ -32,20 +32,22 @@ struct tmr {
 
 int      tmrl_alloc(struct tmrl **tmrl);
 void     tmr_poll(struct tmrl *tmrl);
+#ifndef GX_RE_SUBSET
 uint64_t tmr_jiffies_usec(void);
-uint64_t tmr_jiffies(void);
+#endif
+re_msec_t tmr_jiffies(void);
 #ifndef GX_RE_SUBSET
 uint64_t tmr_jiffies_rt_usec(void);
 int      tmr_timespec_get(struct timespec *tp, uint64_t offset);
 #endif
-uint64_t tmr_next_timeout(struct tmrl *tmrl);
+re_msec_t tmr_next_timeout(struct tmrl *tmrl);
 void     tmr_debug(void);
 int      tmr_status(struct re_printf *pf, void *unused);
 
 void     tmr_init(struct tmr *tmr);
-void     tmr_start_dbg(struct tmr *tmr, uint64_t delay, tmr_h *th, void *arg,
+void     tmr_start_dbg(struct tmr *tmr, re_msec_t delay, tmr_h *th, void *arg,
 		   const char *file, int line);
-void     tmr_continue_dbg(struct tmr *tmr, uint64_t delay,
+void     tmr_continue_dbg(struct tmr *tmr, re_msec_t delay,
                    tmr_h *th, void *arg,
 		   const char *file, int line);
 uint32_t tmrl_count(struct tmrl *tmrl);
@@ -78,7 +80,7 @@ uint32_t tmrl_count(struct tmrl *tmrl);
 	tmr_continue_dbg(tmr, delay, th, arg, __FILE__, __LINE__)
 
 void     tmr_cancel(struct tmr *tmr);
-uint64_t tmr_get_expire(const struct tmr *tmr);
+re_msec_t tmr_get_expire(const struct tmr *tmr);
 
 
 /**
