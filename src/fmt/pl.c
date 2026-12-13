@@ -206,6 +206,7 @@ int32_t pl_i32(const struct pl *pl)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Convert a pointer-length object to an int64_t.
  *
@@ -248,6 +249,7 @@ int64_t pl_i64(const struct pl *pl)
 
 	return neg ? v : -v;
 }
+#endif
 
 
 /**
@@ -359,6 +361,7 @@ uint32_t pl_x32(const struct pl *pl)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Convert a pointer-length object to a numeric 64-bit value
  *
@@ -385,8 +388,10 @@ uint64_t pl_u64(const struct pl *pl)
 
 	return v;
 }
+#endif
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Convert a hex pointer-length object to a numeric 64-bit value
  *
@@ -423,8 +428,10 @@ uint64_t pl_x64(const struct pl *pl)
 
 	return v;
 }
+#endif
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Convert a pointer-length object to floating point representation.
  * Both positive and negative numbers are supported, a string with a
@@ -467,6 +474,7 @@ double pl_float(const struct pl *pl)
 
 	return neg ? -v : v;
 }
+#endif
 
 
 /**

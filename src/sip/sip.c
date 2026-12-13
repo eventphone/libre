@@ -14,14 +14,19 @@
 #include <re_sys.h>
 #include <re_tmr.h>
 #include <re_udp.h>
+#ifndef GX_RE_SUBSET
 #include <re_stun.h>
+#endif
 #include <re_msg.h>
+#ifndef GX_RE_SUBSET
 #include <re_http.h>
 #include <re_websock.h>
+#endif
 #include <re_sip.h>
 #include "sip.h"
 
 
+#ifndef GX_RE_SUBSET
 static void websock_shutdown_handler(void *arg)
 {
 	struct sip *sip = arg;
@@ -29,6 +34,7 @@ static void websock_shutdown_handler(void *arg)
 	if (sip->exith)
 		sip->exith(sip->arg);
 }
+#endif
 
 
 static void destructor(void *arg)
@@ -39,6 +45,7 @@ static void destructor(void *arg)
 		sip->closing = false;
 		mem_ref(sip);
 
+#ifndef GX_RE_SUBSET
 		if (mem_nrefs(sip->websock) > 1) {
 
 			/* NOTE: we must flush all connections here,
@@ -49,7 +56,9 @@ static void destructor(void *arg)
 
 			websock_shutdown(sip->websock);
 		}
-		else {
+		else
+#endif
+		{
 			if (sip->exith)
 				sip->exith(sip->arg);
 
@@ -83,9 +92,11 @@ static void destructor(void *arg)
 
 	mem_deref(sip->software);
 	mem_deref(sip->dnsc);
+#ifndef GX_RE_SUBSET
 	mem_deref(sip->stun);
 
 	mem_deref(sip->websock);
+#endif
 }
 
 
@@ -145,9 +156,11 @@ int sip_alloc(struct sip **sipp, struct dnsc *dnsc, uint32_t ctsz,
 	if (err)
 		goto out;
 
+#ifndef GX_RE_SUBSET
 	err = stun_alloc(&sip->stun, NULL, NULL, NULL);
 	if (err)
 		goto out;
+#endif
 
 	if (software) {
 		err = str_dup(&sip->software, software);
@@ -159,10 +172,12 @@ int sip_alloc(struct sip **sipp, struct dnsc *dnsc, uint32_t ctsz,
 	sip->exith = exith;
 	sip->arg   = arg;
 
+#ifndef GX_RE_SUBSET
 	err = websock_alloc(&sip->websock, websock_shutdown_handler,
 			    sip);
 	if (err)
 		goto out;
+#endif
 
  out:
 	if (err)

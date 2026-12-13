@@ -87,10 +87,12 @@ int sip_keepalive_start(struct sip_keepalive **kap, struct sip *sip,
 
 	switch (msg->tp) {
 
+#ifndef GX_RE_SUBSET
 	case SIP_TRANSP_UDP:
 		err = sip_keepalive_udp(ka, sip, (struct udp_sock *)msg->sock,
 					&msg->src, interval);
 		break;
+#endif
 
 	case SIP_TRANSP_TCP:
 	case SIP_TRANSP_TLS:

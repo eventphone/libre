@@ -52,6 +52,7 @@ static void compute_hash(ALG_ID alg_id, const void *data, size_t data_size,
 #endif
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Calculate the SHA1 hash from a buffer
  *
@@ -81,6 +82,7 @@ void sha1(const uint8_t *d, size_t n, uint8_t *md)
 #error missing SHA-1 backend
 #endif
 }
+#endif
 
 
 /**

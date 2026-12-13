@@ -333,6 +333,7 @@ int mbuf_write_u32(struct mbuf *mb, uint32_t v)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Write a 64-bit value to a memory buffer
  *
@@ -345,6 +346,7 @@ int mbuf_write_u64(struct mbuf *mb, uint64_t v)
 {
 	return mbuf_write_mem(mb, (uint8_t *)&v, sizeof(v));
 }
+#endif
 
 
 /**
@@ -469,6 +471,7 @@ uint32_t mbuf_read_u32(struct mbuf *mb)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Read a 64-bit value from a memory buffer
  *
@@ -482,6 +485,7 @@ uint64_t mbuf_read_u64(struct mbuf *mb)
 
 	return (0 == mbuf_read_mem(mb, (uint8_t *)&v, sizeof(v))) ? v : 0;
 }
+#endif
 
 
 /**

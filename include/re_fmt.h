@@ -36,13 +36,17 @@ void     pl_set_mbuf(struct pl *pl, const struct mbuf *mb);
 int      pl_set_mbuf_range(struct pl *pl, const struct mbuf *mb,
 			   size_t start, size_t end);
 int32_t  pl_i32(const struct pl *pl);
+#ifndef GX_RE_SUBSET
 int64_t  pl_i64(const struct pl *pl);
+#endif
 uint32_t pl_u32(const struct pl *pl);
 uint32_t pl_x32(const struct pl *pl);
 int      pl_port(const struct pl *pl, uint16_t *port);
+#ifndef GX_RE_SUBSET
 uint64_t pl_u64(const struct pl *pl);
 uint64_t pl_x64(const struct pl *pl);
 double   pl_float(const struct pl *pl);
+#endif
 int      pl_bool(bool *val, const struct pl *pl);
 int      pl_hex(const struct pl *pl, uint8_t *hex, size_t len);
 bool     pl_isset(const struct pl *pl);
@@ -169,7 +173,9 @@ int  str_casecmp(const char *s1, const char *s2);
 size_t str_len(const char *s);
 const char *str_error(int errnum, char *buf, size_t sz);
 char *str_itoa(uint32_t val, char *buf, int base);
+#ifndef GX_RE_SUBSET
 wchar_t *str_wchar(const char *c);
+#endif
 
 
 /**

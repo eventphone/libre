@@ -16,8 +16,10 @@ struct sip {
 	struct hash *ht_udpconn;
 	struct hash *ht_conncfg;
 	struct dnsc *dnsc;
+#ifndef GX_RE_SUBSET
 	struct stun *stun;
 	struct websock *websock;
+#endif
 	char *software;
 	sip_exit_h *exith;
 	sip_trace_h *traceh;

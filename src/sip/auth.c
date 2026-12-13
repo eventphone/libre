@@ -428,6 +428,8 @@ void sip_auth_reset(struct sip_auth *auth)
 }
 
 
+/* The server side (UAS) isn't used by the phone. */
+#ifndef GX_RE_SUBSET
 static int gen_nonce(char **noncep, time_t ts, const struct sa *src,
 		     const char *realm)
 {
@@ -572,3 +574,4 @@ int sip_uas_auth_check(struct sip_uas_auth *auth, const struct sip_msg *msg,
 
 	return 0;
 }
+#endif /* GX_RE_SUBSET */
