@@ -226,7 +226,7 @@ int test_fmt_pl_i32(void)
 		{PL(""),     0},
 		{{NULL, 2},  0},
 		{{"fo", 0},  0},
-		{PL("2147483648"), -2147483647 - 1},
+		{PL("2147483648"), 0},
 		{PL("9223372036854775808"), 0},
 
 		/* Working cases */
@@ -403,7 +403,7 @@ int test_fmt_pl_x3264(void)
 		{"abc",          0xabc,      0xabc            },
 		{"94967295",     0x94967295, 0x94967295       },
 		{"4bca9ef2",     0x4bca9ef2, 0x4bca9ef2       },
-		{"18ab44cd8954", 0x44cd8954, 0x18ab44cd8954ULL},
+		{"18ab44cd8954", 0,          0x18ab44cd8954ULL},
 
 		/* Error cases */
 		{"hei",          0,          0                },

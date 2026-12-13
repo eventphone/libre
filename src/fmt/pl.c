@@ -168,38 +168,41 @@ int pl_set_mbuf_range(struct pl *pl, const struct mbuf *mb,
  */
 int32_t pl_i32(const struct pl *pl)
 {
-	int32_t v = 0;
-	uint32_t mul = 1;
-	const char *p;
-	bool neg = false;
+	/* Magnitude limit: 2^31 - 1, or 2^31 with a minus sign */
+	uint32_t v = 0, max = 0x7fffffffu;
+	const char *p, *end;
 
-	if (!pl || !pl->p)
+	if (!pl || !pl->p || !pl->l)
 		return 0;
 
-	p = &pl->p[pl->l];
-	while (p > pl->p) {
-		const char ch = *--p;
+	p = pl->p;
+	end = p + pl->l;
 
-		if ('0' <= ch && ch <= '9') {
-			v -= mul * (ch - '0');
-			mul *= 10;
-		}
-		else if (ch == '-' && p == pl->p) {
-			neg = true;
-			break;
-		}
-		else if (ch == '+' && p == pl->p) {
-			break;
-		}
-		else {
-			return 0;
-		}
+	if (*p == '-') {
+		max = 0x80000000u;
+		++p;
+	}
+	else if (*p == '+') {
+		++p;
 	}
 
-	if (!neg && v == INT32_MIN)
-		return INT32_MIN;
+	for (; p < end; p++) {
+		uint32_t c;
 
-	return neg ? v : -v;
+		if (*p < '0' || *p > '9')
+			return 0;
+
+		c = (uint32_t)(*p - '0');
+		if (v > (max - c) / 10)
+			return 0;
+
+		v = v * 10 + c;
+	}
+
+	if (max == 0x80000000u)
+		return v ? -(int32_t)(v - 1) - 1 : 0;
+
+	return (int32_t)v;
 }
 
 
@@ -256,19 +259,25 @@ int64_t pl_i64(const struct pl *pl)
  */
 uint32_t pl_u32(const struct pl *pl)
 {
-	uint32_t v=0, mul=1;
-	const char *p;
+	uint32_t v = 0;
+	const char *p, *end;
 
 	if (!pl || !pl->p)
 		return 0;
 
-	p = &pl->p[pl->l];
-	while (p > pl->p) {
-		const uint8_t c = *--p - '0';
-		if (c > 9)
+	end = pl->p + pl->l;
+	for (p = pl->p; p < end; p++) {
+		uint32_t c;
+
+		if (*p < '0' || *p > '9')
 			return 0;
-		v += mul * c;
-		mul *= 10;
+
+		/* Too large for 32 bits: 0, as for a malformed number */
+		c = (uint32_t)(*p - '0');
+		if (v > (0xffffffffu - c) / 10)
+			return 0;
+
+		v = v * 10 + c;
 	}
 
 	return v;
@@ -284,17 +293,17 @@ uint32_t pl_u32(const struct pl *pl)
  */
 uint32_t pl_x32(const struct pl *pl)
 {
-	uint32_t v=0, mul=1;
-	const char *p;
+	uint32_t v = 0;
+	const char *p, *end;
 
 	if (!pl || !pl->p)
 		return 0;
 
-	p = &pl->p[pl->l];
-	while (p > pl->p) {
+	end = pl->p + pl->l;
+	for (p = pl->p; p < end; p++) {
 
-		const char ch = *--p;
-		uint8_t c;
+		const char ch = *p;
+		uint32_t c;
 
 		if ('0' <= ch && ch <= '9')
 			c = ch - '0';
@@ -305,8 +314,11 @@ uint32_t pl_x32(const struct pl *pl)
 		else
 			return 0;
 
-		v += mul * c;
-		mul *= 16;
+		/* Too large for 32 bits: 0 */
+		if (v > 0x0fffffffu)
+			return 0;
+
+		v = (v << 4) | c;
 	}
 
 	return v;
