@@ -39,6 +39,7 @@ int32_t  pl_i32(const struct pl *pl);
 int64_t  pl_i64(const struct pl *pl);
 uint32_t pl_u32(const struct pl *pl);
 uint32_t pl_x32(const struct pl *pl);
+int      pl_port(const struct pl *pl, uint16_t *port);
 uint64_t pl_u64(const struct pl *pl);
 uint64_t pl_x64(const struct pl *pl);
 double   pl_float(const struct pl *pl);

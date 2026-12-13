@@ -141,8 +141,8 @@ int uri_decode(struct uri *uri, const struct pl *pl)
 	else
 		uri->af = AF_UNSPEC;
 
-	if (pl_isset(&port))
-		uri->port = (uint16_t)pl_u32(&port);
+	if (pl_isset(&port) && pl_port(&port, &uri->port))
+		return EINVAL;
 
 	return 0;
 }

@@ -316,14 +316,19 @@ int sip_msg_decode(struct sip_msg **msgp, struct mbuf *mb)
 		}
 	}
 	else {
+		const uint32_t scode = pl_u32(&y);
+
 		msg->ver    = x;
-		msg->scode  = pl_u32(&y);
 		msg->reason = z;
 
-		if (!msg->scode) {
+		/* Three digits (RFC 3261 7.2), checked before the
+		 * conversion to uint16_t */
+		if (scode < 100 || scode > 699) {
 			err = EBADMSG;
 			goto out;
 		}
+
+		msg->scode = (uint16_t)scode;
 	}
 
 	l -= e.p + e.l - p;

@@ -72,8 +72,14 @@ int sip_via_decode(struct sip_via *via, const struct pl *pl)
 
 	(void)sa_set(&via->addr, &host, 0);
 
-	if (pl_isset(&port))
-		sa_set_port(&via->addr, pl_u32(&port));
+	if (pl_isset(&port)) {
+		uint16_t pn;
+
+		if (pl_port(&port, &pn))
+			return EBADMSG;
+
+		sa_set_port(&via->addr, pn);
+	}
 
 	via->val = *pl;
 
