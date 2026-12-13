@@ -451,6 +451,19 @@ static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 		return;
 	}
 
+	/* RFC 3261 18.3: over UDP a Content-Length shorter than the body
+	 * cuts it, a longer one means the datagram is discarded */
+	if (pl_isset(&msg->clen)) {
+		const uint32_t clen = pl_u32(&msg->clen);
+
+		if (clen > mbuf_get_left(mb)) {
+			mem_deref(msg);
+			return;
+		}
+
+		mb->end = mb->pos + (size_t)clen;
+	}
+
 	msg->sock = mem_ref(transp->sock);
 	msg->src = *src;
 	msg->dst = transp->laddr;
