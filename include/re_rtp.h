@@ -60,6 +60,7 @@ enum rtcp_sdes_type {
 	RTCP_SDES_PRIV  = 8   /**< Private extension              */
 };
 
+#ifndef GX_RE_SUBSET
 /** Transport Layer Feedback Messages */
 enum rtcp_rtpfb {
 	RTCP_RTPFB_GNACK = 1,  /**< Generic NACK */
@@ -84,6 +85,7 @@ enum rtcp_xr {
 	RTCP_XR_SSR   = 6,  /**< Statistics Summary Report Block */
 	RTCP_XR_VMR   = 7,  /**< VoIP Metrics Report Block */
 };
+#endif
 
 /** Reception report block */
 struct rtcp_rr {
@@ -95,6 +97,8 @@ struct rtcp_rr {
 	uint32_t lsr;             /**< Last SR packet from this source */
 	uint32_t dlsr;            /**< Delay since last SR packet      */
 };
+
+#ifndef GX_RE_SUBSET
 
 /** SDES item */
 struct rtcp_sdes_item {
@@ -233,6 +237,7 @@ struct rtcp_stats {
 	} rx;
 	uint32_t rtt;           /**< Current Round-Trip Time in [us] */
 };
+#endif
 
 struct sa;
 struct re_printf;
@@ -250,6 +255,10 @@ typedef void (rtp_recv_h)(const struct sa *src, const struct rtp_header *hdr,
 			  struct mbuf *mb, void *arg);
 
 
+#ifdef GX_RE_SUBSET
+struct rtcp_msg;
+#endif
+
 /**
  * Defines the callback handler for received RTCP packets
  *
@@ -265,9 +274,11 @@ int   rtp_alloc(struct rtp_sock **rsp);
 int   rtp_listen(struct rtp_sock **rsp, int proto, const struct sa *ip,
 		 uint16_t min_port, uint16_t max_port, bool enable_rtcp,
 		 rtp_recv_h *recvh, rtcp_recv_h *rtcph, void *arg);
+#ifndef GX_RE_SUBSET
 int   rtp_listen_single(struct rtp_sock **rsp, const struct sa *ip,
 			uint16_t port, rtp_recv_h *recvh, void *arg);
 int   rtp_open(struct rtp_sock **rsp, int af);
+#endif
 int   rtp_hdr_encode(struct mbuf *mb, const struct rtp_header *hdr);
 int   rtp_hdr_decode(struct rtp_header *hdr, struct mbuf *mb);
 int   rtp_encode(struct rtp_sock *rs, bool ext, bool marker, uint8_t pt,
@@ -275,9 +286,29 @@ int   rtp_encode(struct rtp_sock *rs, bool ext, bool marker, uint8_t pt,
 int   rtp_encode_seq(struct rtp_sock *rs, uint16_t seq, bool ext, bool marker,
 		   uint8_t pt, uint32_t ts, struct mbuf *mb);
 int   rtp_decode(struct rtp_sock *rs, struct mbuf *mb, struct rtp_header *hdr);
+#ifdef GX_RE_SUBSET
 int   rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
 	       bool marker, uint8_t pt, uint32_t ts, uint64_t jfs_rt,
 	       struct mbuf *mb);
+void *rtp_sock(const struct rtp_sock *rs);
+void *rtcp_sock(const struct rtp_sock *rs);
+uint32_t rtp_sess_ssrc(const struct rtp_sock *rs);
+uint16_t rtp_sess_seq(const struct rtp_sock *rs);
+const struct sa *rtp_local(const struct rtp_sock *rs);
+unsigned long rtp_rx_dropped(const struct rtp_sock *rs);
+unsigned long rtp_rtcp_dropped(const struct rtp_sock *rs);
+
+/* RTCP packets: the encoder only (the GXP firmware's docs/libre.md) */
+typedef int (rtcp_encode_h)(struct mbuf *mb, void *arg);
+int   rtcp_encode(struct mbuf *mb, enum rtcp_type type, uint32_t count, ...);
+int   rtcp_sdes_encode(struct mbuf *mb, uint32_t src, uint32_t itemc, ...);
+int   rtcp_rr_encode(struct mbuf *mb, const struct rtcp_rr *rr);
+#else
+int   rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
+	       bool marker, uint8_t pt, uint32_t ts, uint64_t jfs_rt,
+	       struct mbuf *mb);
+#endif
+#ifndef GX_RE_SUBSET
 int   rtp_resend(struct rtp_sock *rs, uint16_t seq, const struct sa *dst,
 	       bool ext, bool marker, uint8_t pt, uint32_t ts,
 	       struct mbuf *mb);
@@ -321,6 +352,7 @@ const char *rtcp_type_name(enum rtcp_type type);
 const char *rtcp_sdes_name(enum rtcp_sdes_type sdes);
 bool rtp_is_rtcp_packet(const struct mbuf *mb);
 void rtcp_calc_rtt(uint32_t *rtt, uint32_t lsr, uint32_t dlsr);
+#endif
 
 
 /**
@@ -370,6 +402,10 @@ struct rtp_ntp_time {
 	uint32_t lo;  /**< Fraction of seconds                    */
 };
 
+#ifdef GX_RE_SUBSET
+uint32_t ntp_compact(const struct rtp_ntp_time *ntp);
+#else
+
 /** Per-source state information */
 struct rtp_source {
 	struct sa rtp_peer;       /**< IP-address of the RTP source        */
@@ -415,3 +451,4 @@ struct rtcp_twcc_packet {
 	enum twcc_packet_state state;
 	uint16_t tseq;
 };
+#endif
