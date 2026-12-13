@@ -271,6 +271,25 @@ uint32_t sipsess_wait_491(const struct sipsess *sess)
 }
 
 
+/**
+ * The time to wait before a request answered with 500 and
+ * Retry-After is sent again: the header's seconds, from 1 to 32. In 32
+ * bits a value above 4,294,967 wrapped when multiplied, and a large one
+ * kept the session waiting for days; 0, or a value that isn't a number
+ * (0 from pl_u32()), retried at once, so a peer could keep us sending.
+ *
+ * @param val Value of the Retry-After header
+ *
+ * @return Time to wait in [ms]
+ */
+uint32_t sipsess_wait_retry_after(const struct pl *val)
+{
+	uint32_t s = pl_u32(val);
+
+	return MAX(MIN(s, 32), 1) * 1000;
+}
+
+
 void sipsess_terminate(struct sipsess *sess, int err,
 		       const struct sip_msg *msg)
 {

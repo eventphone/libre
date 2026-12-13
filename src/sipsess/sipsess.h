@@ -81,6 +81,7 @@ int  sipsess_alloc(struct sipsess **sessp, struct sipsess_sock *sock,
 void sipsess_terminate(struct sipsess *sess, int err,
 		       const struct sip_msg *msg);
 uint32_t sipsess_wait_491(const struct sipsess *sess);
+uint32_t sipsess_wait_retry_after(const struct pl *val);
 int  sipsess_ack(struct sipsess_sock *sock, struct sip_dialog *dlg,
 		 uint32_t cseq, struct sip_auth *auth,
 		 const char *ctype, struct mbuf *desc);
