@@ -43,7 +43,7 @@ int rtcp_rr_encode(struct mbuf *mb, const struct rtcp_rr *rr)
 
 	err  = mbuf_write_u32(mb, htonl(rr->ssrc));
 	err |= mbuf_write_u32(mb, htonl((uint32_t)rr->fraction<<24 |
-					(rr->lost & 0x00ffffff)));
+					((uint32_t)rr->lost & 0x00ffffffU)));
 	err |= mbuf_write_u32(mb, htonl(rr->last_seq));
 	err |= mbuf_write_u32(mb, htonl(rr->jitter));
 	err |= mbuf_write_u32(mb, htonl(rr->lsr));

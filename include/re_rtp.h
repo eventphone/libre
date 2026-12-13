@@ -91,8 +91,14 @@ enum rtcp_xr {
 /** Reception report block */
 struct rtcp_rr {
 	uint32_t ssrc;            /**< Data source being reported      */
+#ifdef GX_RE_SUBSET
+	/* No bit-fields: with a 16-bit int, lost:24 doesn't fit its type */
+	uint8_t fraction;         /**< Fraction lost since last SR/RR  */
+	int32_t lost;             /**< Cumul. no. pkts lost, 24 bits   */
+#else
 	unsigned int fraction:8;  /**< Fraction lost since last SR/RR  */
 	signed int lost:24;       /**< Cumul. no. pkts lost (signed!)  */
+#endif
 	uint32_t last_seq;        /**< Extended last seq. no. received */
 	uint32_t jitter;          /**< Interarrival jitter             */
 	uint32_t lsr;             /**< Last SR packet from this source */
