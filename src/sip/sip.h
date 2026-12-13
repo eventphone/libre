@@ -98,7 +98,7 @@ uint32_t sip_dialog_hash(const struct sip_dialog *dlg);
 struct sip_conn;
 
 void sip_keepalive_signal(struct list *kal, int err);
-uint64_t sip_keepalive_wait(uint32_t interval);
+re_msec_t sip_keepalive_wait(uint32_t interval);
 int  sip_keepalive_tcp(struct sip_keepalive *ka, struct sip_conn *conn,
 		       uint32_t interval);
 int  sip_keepalive_udp(struct sip_keepalive *ka, struct sip *sip,

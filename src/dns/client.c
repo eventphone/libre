@@ -365,7 +365,7 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
 		    q);
 	DEBUG_INFO("cache %s. (id: %d) %d secs\n", q->name, q->id, ttl);
 	/* Fallback to 100ms for faster unit tests */
-	tmr_start(&q->tmr_ttl, ttl > 1 ? ttl * 1000 : 100,
+	tmr_start(&q->tmr_ttl, ttl > 1 ? (re_msec_t)ttl * 1000 : 100,
 		  ttl_timeout_handler, q);
 
  out:
@@ -973,7 +973,7 @@ static void getaddrinfo_h(int err, void *arg)
 
 	hash_append(q->dnsc->ht_query_cache, hash_joaat_str_ci(q->name),
 		    &q->le, q);
-	tmr_start(&q->tmr_ttl, GETADDRINFO_TTL * 1000, ttl_timeout_handler, q);
+	tmr_start(&q->tmr_ttl, (re_msec_t)GETADDRINFO_TTL * 1000, ttl_timeout_handler, q);
 
 out:
 	mem_deref(dq);
@@ -1145,7 +1145,7 @@ static int query(struct dns_query **qp, struct dnsc *dnsc, uint8_t opcode,
 		if (err)
 			goto error;
 
-		tmr_start(&q->tmr, 60 * 1000, tcp_timeout_handler, q);
+		tmr_start(&q->tmr, (re_msec_t)60 * 1000, tcp_timeout_handler, q);
 		break;
 
 	case IPPROTO_UDP:
