@@ -148,6 +148,10 @@ static void ack_handler(struct sipsess_sock *sock, const struct sip_msg *msg)
 
 	if (sess->neg_state == SDP_NEG_LOCAL_OFFER) {
 		if (!mbuf_get_left(msg->mb)) {
+			/* the ACK confirmed the dialog, so it ends with
+			 * a BYE (RFC 3261 13.3.1.4) */
+			sess->msg = mem_deref((void *)sess->msg);
+			sess->established = true;
 			sipsess_terminate(sess, EPROTO, NULL);
 			return;
 		}
