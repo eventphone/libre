@@ -250,8 +250,10 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 				break;
 			}
 
-			len = local_itoa(num, (sn < 0) ? -sn : sn, base,
-					 false);
+			/* -sn overflows for the smallest value */
+			len = local_itoa(num, (sn < 0) ?
+					 0ULL - (unsigned long long)sn :
+					 (unsigned long long)sn, base, false);
 
 			err |= write_padded(num, len, pad,
 					    plr ? ' ' : pch, plr,
