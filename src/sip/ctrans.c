@@ -202,11 +202,11 @@ static void retransmit_handler(void *arg)
 	switch (ct->state) {
 
 	case TRYING:
-		timeout = MIN(SIP_T1<<ct->txc, SIP_T2);
+		timeout = MIN((uint32_t)SIP_T1 << MIN(ct->txc, 16), SIP_T2);
 		break;
 
 	case CALLING:
-		timeout = SIP_T1<<ct->txc;
+		timeout = (uint32_t)SIP_T1 << MIN(ct->txc, 16);
 		break;
 
 	case PROCEEDING:
