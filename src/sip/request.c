@@ -31,6 +31,7 @@ struct sip_request {
 	char *met;
 	char *uri;
 	char *host;
+	char *aname;   /* name of the A/AAAA queries */
 	char *branch;
 	struct mbuf *mb;
 	sip_send_h *sendh;
@@ -93,6 +94,7 @@ static void destructor(void *arg)
 	mem_deref(req->met);
 	mem_deref(req->uri);
 	mem_deref(req->host);
+	mem_deref(req->aname);
 	mem_deref(req->branch);
 	mem_deref(req->mb);
 }
@@ -255,6 +257,38 @@ static int request(struct sip_request *req, enum sip_transp tp,
 }
 
 
+/* CNAME links followed from a name in a DNS answer, as many as the
+ * recursive walk followed */
+enum { CNAME_LINKS_MAX = 16 };
+
+
+/*
+ * Append the records of type1 or type2 owned by name in rrl to lst,
+ * directly or through CNAMEs in rrl. The chain is followed one link at
+ * a time, and then the records of the name it ends at are taken once
+ * each: a recursive walk takes a record once per path to it, so a few
+ * CNAMEs that point back at their own name make millions of copies.
+ */
+static void rrlist_append(struct list *lst, struct list *rrl,
+			  const char *name, uint16_t type1, uint16_t type2)
+{
+	const struct dnsrr *cname;
+	unsigned int i;
+
+	for (i = 0; name && i < CNAME_LINKS_MAX; i++) {
+		cname = dns_rrlist_find(rrl, name, DNS_TYPE_CNAME,
+					DNS_CLASS_IN, false);
+		if (!cname)
+			break;
+		name = cname->rdata.cname.cname;
+	}
+
+	if (name)
+		dns_rrlist_apply2(rrl, name, type1, type2, DNS_CLASS_IN,
+				  false, rr_append_handler, lst);
+}
+
+
 static int request_next(struct sip_request *req)
 {
 	struct dnsrr *rr;
@@ -273,9 +307,9 @@ static int request_next(struct sip_request *req)
 
 		req->port = rr->rdata.srv.port;
 
-		dns_rrlist_apply2(&req->cachel, rr->rdata.srv.target,
-				  DNS_TYPE_A, DNS_TYPE_AAAA, DNS_CLASS_IN,
-				  true, rr_append_handler, &req->addrl);
+		rrlist_append(&req->addrl, &req->cachel,
+			      rr->rdata.srv.target, DNS_TYPE_A,
+			      DNS_TYPE_AAAA);
 
 		list_unlink(&rr->le);
 
@@ -485,8 +519,8 @@ static void naptr_handler(int err, const struct dnshdr *hdr, struct list *ansl,
 		return;
 	}
 
-	dns_rrlist_apply(addl, rr->rdata.naptr.replace, DNS_TYPE_SRV,
-			 DNS_CLASS_IN, true, rr_append_handler, &req->srvl);
+	rrlist_append(&req->srvl, addl, rr->rdata.naptr.replace,
+		      DNS_TYPE_SRV, DNS_TYPE_SRV);
 
 	if (!req->srvl.head) {
 		err = dnsc_query(&req->dnsq, req->sip->dnsc,
@@ -576,8 +610,10 @@ static void addr_handler(int err, const struct dnshdr *hdr, struct list *ansl,
 	(void)authl;
 	(void)addl;
 
-	dns_rrlist_apply2(ansl, NULL, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_CLASS_IN,
-			  false, rr_append_handler, &req->addrl);
+	/* Only records for the name asked for, directly or through CNAMEs
+	 * in the same answer */
+	rrlist_append(&req->addrl, ansl, req->aname, DNS_TYPE_A,
+		      DNS_TYPE_AAAA);
 
 	/* wait for other (A/AAAA) query to complete */
 	if (req->dnsq || req->dnsq2)
@@ -618,6 +654,13 @@ static int srv_lookup(struct sip_request *req, const char *domain)
 static int addr_lookup(struct sip_request *req, const char *name)
 {
 	int err;
+
+	if (name != req->aname) {
+		req->aname = mem_deref(req->aname);
+		err = str_dup(&req->aname, name);
+		if (err)
+			return err;
+	}
 
 	if (sip_transp_supported(req->sip, req->tp, AF_INET)) {
 
