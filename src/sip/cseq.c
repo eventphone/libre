@@ -34,7 +34,16 @@ int sip_cseq_decode(struct sip_cseq *cseq, const struct pl *pl)
 	if (err)
 		return err;
 
+	/* Up to 32 bits: pl_u32() is 0 beyond that, as for zeros */
 	cseq->num = pl_u32(&num);
+	if (!cseq->num) {
+		size_t i;
+
+		for (i = 0; i < num.l; i++) {
+			if (num.p[i] != '0')
+				return EBADMSG;
+		}
+	}
 
 	return 0;
 }

@@ -150,6 +150,27 @@ static inline bool hdr_comma_separated(enum sip_hdrid id)
 }
 
 
+/* Content-Length: 1 to 10 decimal digits, at most 4,294,967,295
+ * (pl_u32() is 0 beyond, as for zeros) */
+static bool clen_valid(const struct pl *pl)
+{
+	size_t i;
+	bool zero = true;
+
+	if (!pl->l || pl->l > 10)
+		return false;
+
+	for (i = 0; i < pl->l; i++) {
+		if (pl->p[i] < '0' || pl->p[i] > '9')
+			return false;
+		if (pl->p[i] != '0')
+			zero = false;
+	}
+
+	return zero || pl_u32(pl) != 0;
+}
+
+
 static inline int hdr_add(struct sip_msg *msg, const struct pl *name,
 			  enum sip_hdrid id, const char *p, ssize_t l,
 			  bool atomic, bool line)
@@ -240,6 +261,13 @@ static inline int hdr_add(struct sip_msg *msg, const struct pl *name,
 		break;
 
 	case SIP_HDR_CONTENT_LENGTH:
+		/* Digits that fit in 32 bits, and the same value in every
+		 * Content-Length header: the length frames the message */
+		if (!clen_valid(&hdr->val) ||
+		    (pl_isset(&msg->clen) && pl_cmp(&msg->clen, &hdr->val))) {
+			err = EBADMSG;
+			break;
+		}
 		msg->clen = hdr->val;
 		break;
 
@@ -304,6 +332,12 @@ int sip_msg_decode(struct sip_msg **msgp, struct mbuf *mb)
 	msg->mb  = mem_ref(mb);
 	msg->req = (0 == pl_strcmp(&z, "SIP/2.0"));
 
+	/* A response must be SIP/2.0 too */
+	if (!msg->req && pl_strcmp(&x, "SIP/2.0")) {
+		err = EBADMSG;
+		goto out;
+	}
+
 	if (msg->req) {
 
 		msg->met = x;
@@ -342,6 +376,12 @@ int sip_msg_decode(struct sip_msg **msgp, struct mbuf *mb)
 	for (; l > 0; p++, l--) {
 
 		switch (*p) {
+
+		case '\0':
+			/* Never valid in a header; libre copies values into
+			 * C strings, which it would cut */
+			err = EBADMSG;
+			goto out;
 
 		case ' ':
 		case '\t':
