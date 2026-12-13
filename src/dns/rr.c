@@ -223,7 +223,7 @@ int dns_rr_dup(struct dnsrr **rrp, const struct dnsrr *rr)
  *
  * @return 0 if success, otherwise errorcode
  */
-int dns_rr_encode(struct mbuf *mb, const struct dnsrr *rr, int64_t ttl_offs,
+int dns_rr_encode(struct mbuf *mb, const struct dnsrr *rr, uint32_t ttl_offs,
 		  struct hash *ht_dname, size_t start)
 {
 	uint32_t ttl;
@@ -234,7 +234,7 @@ int dns_rr_encode(struct mbuf *mb, const struct dnsrr *rr, int64_t ttl_offs,
 	if (!mb || !rr)
 		return EINVAL;
 
-	ttl = (uint32_t)((rr->ttl > ttl_offs) ? (rr->ttl - ttl_offs) : 0);
+	ttl = (rr->ttl > ttl_offs) ? (rr->ttl - ttl_offs) : 0;
 
 	err |= dns_dname_encode(mb, rr->name, ht_dname, start, true);
 	err |= mbuf_write_u16(mb, htons(rr->type));
@@ -760,8 +760,8 @@ int dns_rr_print(struct re_printf *pf, const struct dnsrr *rr)
 		--n;
 	}
 
-	err |= re_hprintf(pf, " %10lld %-4s %-7s ",
-			  rr->ttl,
+	err |= re_hprintf(pf, " %10lu %-4s %-7s ",
+			  (unsigned long)rr->ttl,
 			  dns_rr_classname(rr->dnsclass),
 			  dns_rr_typename(rr->type));
 
