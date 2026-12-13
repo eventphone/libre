@@ -119,8 +119,8 @@ static void call_handler(tmr_h *th, void *arg)
 	diff = (uint32_t)(tmr_jiffies() - tick);
 
 	if (diff > MAX_BLOCKING) {
-		DEBUG_WARNING("long async blocking: %u>%u ms (h=%p arg=%p)\n",
-			      diff, MAX_BLOCKING, th, arg);
+		DEBUG_WARNING("long async blocking: %lu>%u ms (h=%p arg=%p)\n",
+			      (unsigned long)diff, MAX_BLOCKING, th, arg);
 	}
 }
 #endif
@@ -360,7 +360,7 @@ int tmr_status(struct re_printf *pf, void *unused)
 	if (!n)
 		goto out;
 
-	err = re_hprintf(pf, "Timers (%u):\n", n);
+	err = re_hprintf(pf, "Timers (%lu):\n", (unsigned long)n);
 
 	for (le = tmrl->list.head; le; le = le->next) {
 		const struct tmr *tmr = le->data;
@@ -371,7 +371,8 @@ int tmr_status(struct re_printf *pf, void *unused)
 	}
 
 	if (n > 100)
-		err |= re_hprintf(pf, "    (Dumped Timers: %u)\n", n);
+		err |= re_hprintf(pf, "    (Dumped Timers: %lu)\n",
+				  (unsigned long)n);
 
 out:
 	mtx_unlock(tmrl->lock);

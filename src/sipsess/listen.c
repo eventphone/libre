@@ -262,9 +262,9 @@ static void target_refresh_handler(struct sipsess_sock *sock,
 			uint32_t wait = rand_u16() % 11;
 			(void)sip_treplyf(NULL, NULL, sip, msg, false,
 					  500, "Server Internal Error",
-					  "Retry-After: %u\r\n"
+					  "Retry-After: %lu\r\n"
 					  "Content-Length: 0\r\n"
-					  "\r\n", wait);
+					  "\r\n", (unsigned long)wait);
 		}
 		else {
 			(void)sip_treply(NULL, sip, msg, 491,

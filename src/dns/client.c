@@ -226,7 +226,7 @@ static void ttl_timeout_handler(void *arg)
 {
 	struct dns_query *q = arg;
 
-	DEBUG_INFO("ttl cache delete (id: %d): %s.\t%s\t%s\n", q->id, q->name,
+	DEBUG_INFO("ttl cache delete (id: %u): %s.\t%s\t%s\n", q->id, q->name,
 		   dns_rr_classname(q->dnsclass), dns_rr_typename(q->type));
 
 	mem_deref(q);
@@ -289,13 +289,13 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
 	nv[1] = dq.hdr.nauth;
 	nv[2] = dq.hdr.nadd;
 
-	DEBUG_INFO("--- ANSWER SECTION id: %d ---\n", q->id);
+	DEBUG_INFO("--- ANSWER SECTION id: %u ---\n", q->id);
 	for (i = 0; i < RE_ARRAY_SIZE(nv); i++) {
 		uint32_t l = nv[i];
 
 		if (l > RR_MAX) {
 			l = RR_MAX;
-			DEBUG_WARNING("limit rr records %d\n", l);
+			DEBUG_WARNING("limit rr records %lu\n", (unsigned long)l);
 		}
 
 		for (j = 0; j < l; j++) {
@@ -363,7 +363,7 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
 	/* Cache DNS query with TTL timeout */
 	hash_append(dnsc->ht_query_cache, hash_joaat_str_ci(q->name), &q->le,
 		    q);
-	DEBUG_INFO("cache %s. (id: %d) %lu secs\n", q->name, q->id,
+	DEBUG_INFO("cache %s. (id: %u) %lu secs\n", q->name, q->id,
 		   (unsigned long)ttl);
 	/* Fallback to 100ms for faster unit tests */
 	tmr_start(&q->tmr_ttl, ttl > 1 ? (re_msec_t)ttl * 1000 : 100,
@@ -665,7 +665,8 @@ static int send_tcp(struct dns_query *q)
 
 		srv = &q->srvv[q->ntx++];
 
-		DEBUG_NOTICE("trying tcp server#%u: %J\n", q->ntx-1, srv);
+		DEBUG_NOTICE("trying tcp server#%lu: %J\n",
+			     (unsigned long)(q->ntx-1), srv);
 
 		tc = list_ledata(hash_lookup(q->dnsc->ht_tcpconn,
 					     sa_hash(srv, SA_ALL),
@@ -723,7 +724,8 @@ static int send_udp(struct dns_query *q)
 
 		srv = &q->srvv[q->ntx++%*q->srvc];
 
-		DEBUG_INFO("trying udp server#%u: %J\n", i, srv);
+		DEBUG_INFO("trying udp server#%lu: %J\n",
+			   (unsigned long)i, srv);
 
 		switch (sa_af(srv)) {
 
@@ -788,7 +790,7 @@ static void hdl_tmr_cache(void *arg)
 		struct dns_query *q = le->data;
 #if DEBUG_LEVEL > 5
 		struct le *re_rr;
-		DEBUG_INFO("--- ANSWER SECTION (CACHED) id: %d ---\n",
+		DEBUG_INFO("--- ANSWER SECTION (CACHED) id: %u ---\n",
 			   q->id);
 		LIST_FOREACH(q->rrlv[0], re_rr) {
 			struct dnsrr *rr = re_rr->data;
@@ -951,7 +953,7 @@ static void getaddrinfo_h(int err, void *arg)
 
 	const bool cache = q->dnsc->conf.cache_ttl_max > 0;
 
-	DEBUG_INFO("--- ANSWER SECTION (getaddrinfo) id: %d %s ---\n", q->id,
+	DEBUG_INFO("--- ANSWER SECTION (getaddrinfo) id: %u %s ---\n", q->id,
 		   cache ? "(caching)" : "");
 
 	if (err) {
@@ -1090,7 +1092,7 @@ static int query(struct dns_query **qp, struct dnsc *dnsc, uint8_t opcode,
 	q->arg = arg;
 	q->hdr = hdr;
 
-	DEBUG_INFO("--- QUESTION SECTION id: %d ---\n", q->id);
+	DEBUG_INFO("--- QUESTION SECTION id: %u ---\n", q->id);
 	DEBUG_INFO("%s.\t%s\t%s\n", q->name, dns_rr_classname(q->dnsclass),
 		   dns_rr_typename(q->type));
 

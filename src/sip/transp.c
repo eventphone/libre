@@ -892,7 +892,7 @@ static uint32_t get_hash_of_fromhdr(struct mbuf *mb)
 	if (!sup)
 		return ENOMEM;
 
-	err = mbuf_printf(sup, "\"%r\" <%r:%r@%r:%d>", &msg->from.uri.user,
+	err = mbuf_printf(sup, "\"%r\" <%r:%r@%r:%u>", &msg->from.uri.user,
 		&msg->from.uri.scheme, &msg->from.uri.user,
 		&msg->from.uri.host, msg->from.uri.port);
 	if (err)
@@ -1696,7 +1696,7 @@ int sip_transp_add_ccert(struct sip *sip, const struct uri *uri,
 	if (!sup)
 		return ENOMEM;
 
-	err = mbuf_printf(sup, "\"%r\" <%r:%r@%r:%d>", &uri->user,
+	err = mbuf_printf(sup, "\"%r\" <%r:%r@%r:%u>", &uri->user,
 		&uri->scheme, &uri->user, &uri->host, uri->port);
 	if (err)
 		goto out;
@@ -2117,8 +2117,8 @@ static bool conn_debug_handler(struct le *le, void *arg)
 	struct sip_conn *conn = le->data;
 	struct re_printf *pf = arg;
 
-	(void)re_hprintf(pf, "  [%u] %5s  %J --> %J  (%s)\n",
-			 mem_nrefs(conn),
+	(void)re_hprintf(pf, "  [%lu] %5s  %J --> %J  (%s)\n",
+			 (unsigned long)mem_nrefs(conn),
 			 sip_transp_name(conn->tp),
 			 &conn->laddr, &conn->paddr,
 			 conn->established ? "Established" : "..."
