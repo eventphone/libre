@@ -24,6 +24,8 @@
 #define SHA512_DIGEST_LENGTH SHA512_DIGEST_SIZE
 #endif
 
+#ifndef GX_RE_SUBSET
 void sha1(const uint8_t *d, size_t n, uint8_t *md);
+#endif
 void sha256(const uint8_t *d, size_t n, uint8_t *md);
 int  sha256_printf(uint8_t md[32], const char *fmt, ...);

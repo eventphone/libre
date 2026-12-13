@@ -55,7 +55,9 @@ int      sa_decode(struct sa *sa, const char *str, size_t len);
 int      sa_af(const struct sa *sa);
 uint32_t sa_in(const struct sa *sa);
 void     sa_in6(const struct sa *sa, uint8_t *addr);
+#ifndef GX_RE_SUBSET
 int      sa_addrinfo(const char *addr, struct sa *sa);
+#endif
 
 int      sa_ntop(const struct sa *sa, char *buf, int size);
 int      sa_pton(const char *addr, struct sa *sa);

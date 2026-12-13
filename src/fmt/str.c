@@ -255,6 +255,7 @@ char *str_itoa(uint32_t val, char *buf, int base)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Converts multibyte characters to wide characters
  *
@@ -283,3 +284,4 @@ wchar_t *str_wchar(const char *str)
 
 	return w;
 }
+#endif

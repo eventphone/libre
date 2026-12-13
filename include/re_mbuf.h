@@ -64,7 +64,9 @@ int      mbuf_write_ptr(struct mbuf *mb, intptr_t v);
 int      mbuf_write_u8(struct mbuf *mb, uint8_t v);
 int      mbuf_write_u16(struct mbuf *mb, uint16_t v);
 int      mbuf_write_u32(struct mbuf *mb, uint32_t v);
+#ifndef GX_RE_SUBSET
 int      mbuf_write_u64(struct mbuf *mb, uint64_t v);
+#endif
 int      mbuf_write_str(struct mbuf *mb, const char *str);
 int      mbuf_write_pl(struct mbuf *mb, const struct pl *pl);
 int      mbuf_read_mem(struct mbuf *mb, uint8_t *buf, size_t size);
@@ -72,7 +74,9 @@ intptr_t mbuf_read_ptr(struct mbuf *mb);
 uint8_t  mbuf_read_u8(struct mbuf *mb);
 uint16_t mbuf_read_u16(struct mbuf *mb);
 uint32_t mbuf_read_u32(struct mbuf *mb);
+#ifndef GX_RE_SUBSET
 uint64_t mbuf_read_u64(struct mbuf *mb);
+#endif
 int      mbuf_read_str(struct mbuf *mb, char *str, size_t size);
 int      mbuf_strdup(struct mbuf *mb, char **strp, size_t len);
 int      mbuf_vprintf(struct mbuf *mb, const char *fmt, va_list ap);

@@ -15,13 +15,17 @@
 #include <re_sys.h>
 #include <re_tmr.h>
 #include <re_udp.h>
+#ifndef GX_RE_SUBSET
 #include <re_stun.h>
+#endif
 #include <re_srtp.h>
 #include <re_tcp.h>
 #include <re_tls.h>
 #include <re_msg.h>
+#ifndef GX_RE_SUBSET
 #include <re_http.h>
 #include <re_websock.h>
+#endif
 #include <re_sip.h>
 #include <re_net.h>
 #include "sip.h"
@@ -66,8 +70,10 @@ struct sip_transport {
 	enum sip_transp tp;
 	uint8_t tos;
 
+#ifndef GX_RE_SUBSET
 	struct http_cli *http_cli;
 	struct http_sock *http_sock;
+#endif
 };
 
 
@@ -87,7 +93,9 @@ struct sip_conn {
 	bool established;
 
 	enum sip_transp tp;
+#ifndef GX_RE_SUBSET
 	struct websock_conn *websock_conn;
+#endif
 	/* the message being received, from mb's position: octets
 	 * searched for the end of its headers, whether a LF and only CRs
 	 * came last, and its length once its headers are decoded */
@@ -128,8 +136,10 @@ static void transp_destructor(void *arg)
 	mem_deref(transp->ht_ccert);
 	mem_deref(transp->sock);
 	mem_deref(transp->tls);
+#ifndef GX_RE_SUBSET
 	mem_deref(transp->http_cli);
 	mem_deref(transp->http_sock);
+#endif
 }
 
 
@@ -145,7 +155,9 @@ static void conn_destructor(void *arg)
 	mem_deref(conn->sc);
 	mem_deref(conn->tc);
 	mem_deref(conn->mb);
+#ifndef GX_RE_SUBSET
 	mem_deref(conn->websock_conn);
+#endif
 }
 
 
@@ -258,6 +270,7 @@ static struct sip_conn *conn_find(struct sip *sip, const struct sa *paddr,
 }
 
 
+#ifndef GX_RE_SUBSET
 static struct sip_conn *ws_conn_find(struct sip *sip, const struct sa *paddr,
 				     enum sip_transp tp)
 {
@@ -281,13 +294,16 @@ static struct sip_conn *ws_conn_find(struct sip *sip, const struct sa *paddr,
 
 	return NULL;
 }
+#endif
 
 
 static void conn_close(struct sip_conn *conn, int err)
 {
 	struct le *le;
 
+#ifndef GX_RE_SUBSET
 	conn->websock_conn = mem_deref(conn->websock_conn);
+#endif
 
 	conn->sc = mem_deref(conn->sc);
 	conn->tc = mem_deref(conn->tc);
@@ -423,14 +439,17 @@ static bool sip_recv(struct sip *sip, const struct sip_msg *msg,
 static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 {
 	struct sip_transport *transp = arg;
+#ifndef GX_RE_SUBSET
 	struct stun_unknown_attr ua;
 	struct stun_msg *stun_msg;
+#endif
 	struct sip_msg *msg;
 	int err;
 
 	if (mb->end <= 4)
 		return;
 
+#ifndef GX_RE_SUBSET
 	if (!stun_msg_decode(&stun_msg, mb, &ua)) {
 
 		if (stun_msg_method(stun_msg) == STUN_METHOD_BINDING) {
@@ -458,6 +477,7 @@ static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 
 		return;
 	}
+#endif
 
 	err = sip_msg_decode(&msg, mb);
 	if (err) {
@@ -1032,6 +1052,7 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 }
 
 
+#ifndef GX_RE_SUBSET
 static void websock_estab_handler(void *arg)
 {
 	struct sip_conn *conn = arg;
@@ -1289,6 +1310,7 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
 
 	return err;
 }
+#endif
 
 
 static int dst_set_scopeid(struct sip *sip, struct sa *dst, enum sip_transp tp)
@@ -1318,6 +1340,7 @@ int sip_transp_init(struct sip *sip, uint32_t sz)
 }
 
 
+#ifndef GX_RE_SUBSET
 static void http_req_handler(struct http_conn *hc, const struct http_msg *msg,
 			     void *arg)
 {
@@ -1375,6 +1398,7 @@ static void http_req_handler(struct http_conn *hc, const struct http_msg *msg,
 		mem_deref(conn);
 	}
 }
+#endif
 
 
 /**
@@ -1540,6 +1564,7 @@ struct udp_sock *sip_transp_udp_sock(struct sip *sip)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Add a SIP websocket transport
  *
@@ -1613,6 +1638,7 @@ int sip_transp_add_websock(struct sip *sip, enum sip_transp tp,
 
 	return err;
 }
+#endif
 
 
 static bool add_ccert_handler(struct le *le, void *arg)
@@ -1772,6 +1798,7 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
 					connh, transph, arg);
 		break;
 
+#ifndef GX_RE_SUBSET
 	case SIP_TRANSP_WSS:
 		secure = true;
 		/*@fallthrough@*/
@@ -1809,6 +1836,7 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
 			}
 		}
 		break;
+#endif
 
 	default:
 		err = EPROTONOSUPPORT;
@@ -2139,11 +2167,13 @@ struct tcp_conn *sip_msg_tcpconn(const struct sip_msg *msg)
 	case SIP_TRANSP_TLS:
 		return ((struct sip_conn *)msg->sock)->tc;
 
+#ifndef GX_RE_SUBSET
 	case SIP_TRANSP_WS:
 	case SIP_TRANSP_WSS: {
 		struct sip_conn *conn = msg->sock;
 		return websock_tcp(conn->websock_conn);
 	}
+#endif
 
 	default:
 		return NULL;

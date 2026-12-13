@@ -56,8 +56,10 @@ uint16_t sys_htols(uint16_t v);
 uint32_t sys_htoll(uint32_t v);
 uint16_t sys_ltohs(uint16_t v);
 uint32_t sys_ltohl(uint32_t v);
+#ifndef GX_RE_SUBSET
 uint64_t sys_htonll(uint64_t v);
 uint64_t sys_ntohll(uint64_t v);
+#endif
 
 
 /* Random */
@@ -82,8 +84,10 @@ void fs_stdio_restore(void);
 
 /* Exec */
 int sys_exec(const char *path, ...);
+#ifndef GX_RE_SUBSET
 int sys_texec(uint64_t timeout_ms, const char *path, ...);
 int sys_cexec(struct mbuf *mb_out, struct mbuf *mb_err, uint64_t timeout_ms,
 	      const char *path, ...);
 int sys_vexec(struct mbuf *mb_out, struct mbuf *mb_err, uint64_t timeout_ms,
 	      const char *path, va_list ap);
+#endif
