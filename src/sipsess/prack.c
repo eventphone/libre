@@ -106,7 +106,9 @@ static void prack_resp_handler(int err, const struct sip_msg *msg, void *arg)
 			if (!hdr)
 				break;
 
-			tmr_start(&req->tmr, pl_u32(&hdr->val) * 1000,
+			/* capped at 32 s */
+			tmr_start(&req->tmr,
+				  sipsess_wait_retry_after(&hdr->val),
 				  tmr_handler, req);
 			return;
 		}

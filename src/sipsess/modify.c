@@ -112,7 +112,9 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 			if (!hdr)
 				break;
 
-			tmr_start(&sess->tmr, pl_u32(&hdr->val) * 1000,
+			/* capped at 32 s */
+			tmr_start(&sess->tmr,
+				  sipsess_wait_retry_after(&hdr->val),
 				  tmr_handler, sess);
 			return;
 		}
