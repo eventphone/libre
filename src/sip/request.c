@@ -1015,10 +1015,12 @@ void sip_request_cancel(struct sip_request *req)
 
 	req->canceled = true;
 
-	if (!req->provrecv) {
-		req->ct = mem_deref(req->ct);
+	/* without a provisional response the transaction stays, and
+	 * response_handler() sends the CANCEL with the first one (RFC 3261
+	 * 9.1). Dropping it left a callee that answered waiting 32 s for
+	 * an ACK. */
+	if (!req->provrecv)
 		return;
-	}
 
 	(void)sip_ctrans_cancel(req->ct);
 }

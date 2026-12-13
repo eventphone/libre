@@ -84,15 +84,12 @@ static bool termwait(struct sipsess *sess)
 				 486, "Busy Here");
 	}
 
+	/* the request ends with its final response or a timeout, with
+	 * or without a provisional response (sip_request_cancel()) */
 	if (sess->req) {
 		sip_request_cancel(sess->req);
-		if (!sip_request_provrecv(sess->req)) {
-			sess->req = mem_deref(sess->req);
-		}
-		else {
-			mem_ref(sess);
-			wait = true;
-		}
+		mem_ref(sess);
+		wait = true;
 	}
 
 	if (sess->replyl.head) {
