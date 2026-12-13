@@ -47,6 +47,7 @@ struct sdp_media {
 	enum sdp_dir rdir;
 	bool fmt_ignore;
 	bool disabled;
+	bool rtcp_attr;         /* a=rtcp seen, its port maybe 0 */
 	int dynpt;
 };
 

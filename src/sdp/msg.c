@@ -48,11 +48,13 @@ static int attr_decode_rtcp(struct sdp_media *m, const struct pl *pl)
 		if (pl_port(&port, &pn))
 			return EBADMSG;
 		(void)sa_set(&m->raddr_rtcp, &addr, pn);
+		m->rtcp_attr = true;
 	}
 	else if (!re_regex(pl->p, pl->l, "[0-9]+", &port)) {
 		if (pl_port(&port, &pn))
 			return EBADMSG;
 		sa_set_port(&m->raddr_rtcp, pn);
+		m->rtcp_attr = true;
 	}
 	else
 		err = EBADMSG;
