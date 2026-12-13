@@ -20,7 +20,9 @@
 const char *str_error(int errnum, char *buf, size_t sz)
 {
 	const char *s;
+#if defined (HAVE_STRERROR_R) || defined (WIN32)
 	char msg[128] = {0};
+#endif
 
 	if (!buf || !sz)
 		return NULL;

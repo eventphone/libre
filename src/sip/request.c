@@ -907,7 +907,7 @@ int sip_requestf(struct sip_request **reqp, struct sip *sip, bool stateful,
 	mb->pos = 0;
 
 	err = sip_request(reqp, sip, stateful, met, -1, uri, -1, route, mb,
-			  (size_t)arg, sendh, resph, arg);
+			  (size_t)(uintptr_t)arg, sendh, resph, arg);
 	if (err)
 		goto out;
 

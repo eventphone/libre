@@ -73,7 +73,8 @@ static inline struct dname *dname_lookup(struct hash *ht_dname,
 
 static inline int dname_encode_pointer(struct mbuf *mb, size_t pos)
 {
-	return mbuf_write_u16(mb, htons((uint16_t)pos | (COMP_MASK<<8)));
+	/* pos is at most OFFSET_MASK (dname_append()) */
+	return mbuf_write_u16(mb, htons((uint16_t)(0xc000u | (pos & OFFSET_MASK))));
 }
 
 

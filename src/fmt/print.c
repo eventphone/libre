@@ -334,7 +334,10 @@ static int vhprintf(const char *fmt, va_list ap, re_vprintf_h *vph, void *arg,
 			RE_VA_ARG(ap, ptr, void *, safe);
 
 			if (ptr) {
-				len = local_itoa(num, (size_t)ptr,
+				/* All of it: wider than size_t on some
+				 * targets */
+				len = local_itoa(num,
+						 (uintptr_t)ptr,
 						 16, false);
 				err |= write_padded(num, len, pad,
 						    plr ? ' ' : pch, plr,
