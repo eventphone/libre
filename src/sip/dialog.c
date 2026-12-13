@@ -105,10 +105,12 @@ int sip_dialog_alloc(struct sip_dialog **dlgp,
 		     const char *from_name, const char *from_uri,
 		     const char *routev[], uint32_t routec)
 {
-	const uint64_t ltag = rand_u64();
+	struct re_rid ltag, callid;
 	struct sip_dialog *dlg;
 	uint32_t i;
 	int err;
+
+	rand_rid(&ltag);
 
 	if (!dlgp || !uri || !to_uri || !from_uri)
 		return EINVAL;
@@ -126,11 +128,12 @@ int sip_dialog_alloc(struct sip_dialog **dlgp,
 	if (err)
 		goto out;
 
-	err = str_x64dup(&dlg->callid, rand_u64());
+	rand_rid(&callid);
+	err = re_sdprintf(&dlg->callid, "%H", re_rid_print, &callid);
 	if (err)
 		goto out;
 
-	err = str_x64dup(&dlg->ltag, ltag);
+	err = re_sdprintf(&dlg->ltag, "%H", re_rid_print, &ltag);
 	if (err)
 		goto out;
 
@@ -148,10 +151,10 @@ int sip_dialog_alloc(struct sip_dialog **dlgp,
 	dlg->rpos = dlg->mb->pos;
 	err |= mbuf_printf(dlg->mb, "To: <%s>\r\n", to_uri);
 	dlg->cpos = dlg->mb->pos;
-	err |= mbuf_printf(dlg->mb, "From: %s%s%s<%s>;tag=%016llx\r\n",
+	err |= mbuf_printf(dlg->mb, "From: %s%s%s<%s>;tag=%H\r\n",
 			   from_name ? "\"" : "", from_name,
 			   from_name ? "\" " : "",
-			   from_uri, ltag);
+			   from_uri, re_rid_print, &ltag);
 	if (err)
 		goto out;
 
@@ -231,7 +234,7 @@ int sip_dialog_accept(struct sip_dialog **dlgp, const struct sip_msg *msg)
 	if (err)
 		goto out;
 
-	err = str_x64dup(&dlg->ltag, msg->tag);
+	err = re_sdprintf(&dlg->ltag, "%H", re_rid_print, &msg->tag);
 	if (err)
 		goto out;
 
@@ -253,8 +256,8 @@ int sip_dialog_accept(struct sip_dialog **dlgp, const struct sip_msg *msg)
 	dlg->rpos = dlg->mb->pos;
 	err |= mbuf_printf(dlg->mb, "To: %r\r\n", &msg->from.val);
 	dlg->cpos = dlg->mb->pos;
-	err |= mbuf_printf(dlg->mb, "From: %r;tag=%016llx\r\n", &msg->to.val,
-			   msg->tag);
+	err |= mbuf_printf(dlg->mb, "From: %r;tag=%H\r\n", &msg->to.val,
+			   re_rid_print, &msg->tag);
 	if (err)
 		goto out;
 

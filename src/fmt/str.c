@@ -12,6 +12,7 @@
 #include <re_types.h>
 #include <re_mem.h>
 #include <re_fmt.h>
+#include <re_sys.h>
 
 enum {
 	X64_STRSIZE = 17,
@@ -89,6 +90,7 @@ int str_dup(char **dst, const char *src)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Converts an uint64_t to a 0-terminated string
  *
@@ -110,6 +112,7 @@ int str_x64dup(char **dst, uint64_t val)
 	*dst = str;
 	return 0;
 }
+#endif
 
 
 /**
@@ -285,3 +288,21 @@ wchar_t *str_wchar(const char *str)
 	return w;
 }
 #endif
+
+
+/**
+ * Print a random identifier as 16 lower-case hex digits
+ *
+ * @param pf  Print handler
+ * @param rid Random identifier
+ *
+ * @return 0 if success, otherwise errorcode
+ */
+int re_rid_print(struct re_printf *pf, const struct re_rid *rid)
+{
+	if (!rid)
+		return EINVAL;
+
+	return re_hprintf(pf, "%08lx%08lx", (unsigned long)rid->hi,
+			  (unsigned long)rid->lo);
+}

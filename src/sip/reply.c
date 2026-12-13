@@ -77,8 +77,8 @@ static int vreplyf(struct sip_strans **stp, struct mbuf **mbp, bool trans,
 			err |= mbuf_printf(mb, "%r: %r", &hdr->name,
 					   &hdr->val);
 			if (!pl_isset(&msg->to.tag) && scode > 100)
-				err |= mbuf_printf(mb, ";tag=%016llx",
-						   msg->tag);
+				err |= mbuf_printf(mb, ";tag=%H",
+						   re_rid_print, &msg->tag);
 			err |= mbuf_write_str(mb, "\r\n");
 			break;
 
