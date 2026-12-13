@@ -23,7 +23,9 @@
 
 
 /* Number of seconds from 1900 to 1970 */
+#ifndef UNIX_NTP_OFFSET
 #define UNIX_NTP_OFFSET 0x83aa7e80
+#endif
 
 
 #ifndef GX_RE_SUBSET
@@ -81,6 +83,59 @@ uint32_t ntp_compact(const struct rtp_ntp_time *ntp)
 {
 	return ntp ? ((ntp->hi & 0xffff) << 16 | (ntp->lo >> 16)) : 0;
 }
+
+
+#ifdef GX_RE_SUBSET
+/**
+ * Set an NTP time from seconds and milliseconds, in 32-bit arithmetic
+ *
+ * @param ntp NTP time (output)
+ * @param sec Seconds since 0h UTC on 1 January 1900
+ * @param ms  Milliseconds to add, 0 to UINT_MAX (65,535 on the C55x,
+ *            where unsigned int has 16 bits); the media passes 0 to 999
+ */
+void ntp_set(struct rtp_ntp_time *ntp, uint32_t sec, unsigned int ms)
+{
+	const uint32_t m = ms % 1000u;
+
+	if (!ntp)
+		return;
+
+	ntp->hi = sec + ms / 1000u;
+	/* m * 2^32 / 1000, rounded down: 2^32 / 1000 = 4294967.296 */
+	ntp->lo = m * 4294967UL + m * 296UL / 1000UL;
+}
+
+
+/**
+ * Convert milliseconds to the compact NTP representation (seconds and
+ * fraction in 16 bits each), e.g. for a DLSR
+ *
+ * @param ms Milliseconds
+ *
+ * @return Compact NTP time, rounded down; 0xffffffff from 65,536 s on
+ */
+uint32_t ntp_compact_from_ms(uint32_t ms)
+{
+	if (ms >= 65536000UL)
+		return 0xffffffffUL;
+
+	return (ms / 1000u) << 16 | (ms % 1000u) * 65536UL / 1000UL;
+}
+
+
+/**
+ * Convert the compact NTP representation to milliseconds
+ *
+ * @param ntpc NTP time in compact representation
+ *
+ * @return Milliseconds, rounded down
+ */
+uint32_t ntp_compact_to_ms(uint32_t ntpc)
+{
+	return (ntpc >> 16) * 1000UL + ((ntpc & 0xffffUL) * 1000UL >> 16);
+}
+#endif
 
 
 #ifndef GX_RE_SUBSET
