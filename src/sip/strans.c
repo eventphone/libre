@@ -376,11 +376,11 @@ int sip_strans_reply(struct sip_strans **stp, struct sip *sip,
 			st->state = PROCEEDING;
 		}
 		else if (scode < 300) {
-			tmr_start(&st->tmr, 64 * SIP_T1, tmr_handler, st);
+			tmr_start(&st->tmr, (re_msec_t)64 * SIP_T1, tmr_handler, st);
 			st->state = ACCEPTED;
 		}
 		else {
-			tmr_start(&st->tmr, 64 * SIP_T1, tmr_handler, st);
+			tmr_start(&st->tmr, (re_msec_t)64 * SIP_T1, tmr_handler, st);
 			st->state = COMPLETED;
 
 			if (!sip_transp_reliable(st->msg->tp))
@@ -394,7 +394,7 @@ int sip_strans_reply(struct sip_strans **stp, struct sip *sip,
 		}
 		else {
 			if (!sip_transp_reliable(st->msg->tp)) {
-				tmr_start(&st->tmr, 64 * SIP_T1, tmr_handler,
+				tmr_start(&st->tmr, (re_msec_t)64 * SIP_T1, tmr_handler,
 					  st);
 				st->state = COMPLETED;
 			}
@@ -446,7 +446,7 @@ static bool debug_handler(struct le *le, void *arg)
 	(void)re_hprintf(pf, "  %-10r %-10s %2llus (%r)\n",
 			 &st->msg->met,
 			 statename(st->state),
-			 tmr_get_expire(&st->tmr)/1000,
+			 (unsigned long long)(tmr_get_expire(&st->tmr)/1000),
 			 &st->msg->via.branch);
 
 	return false;

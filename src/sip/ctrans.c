@@ -429,7 +429,7 @@ int sip_ctrans_request(struct sip_ctrans **ctp, struct sip *sip,
 	if (err)
 		goto out;
 
-	tmr_start(&ct->tmr, 64 * SIP_T1, tmr_handler, ct);
+	tmr_start(&ct->tmr, (re_msec_t)64 * SIP_T1, tmr_handler, ct);
 
 	if (!sip_transp_reliable(ct->tp))
 		tmr_start(&ct->tmre, SIP_T1, retransmit_handler, ct);
@@ -459,7 +459,7 @@ int sip_ctrans_cancel(struct sip_ctrans *ct)
 	switch (ct->state) {
 
 	case PROCEEDING:
-		tmr_start(&ct->tmr, 64 * SIP_T1, tmr_handler, ct);
+		tmr_start(&ct->tmr, (re_msec_t)64 * SIP_T1, tmr_handler, ct);
 		break;
 
 	default:
@@ -520,7 +520,7 @@ static bool debug_handler(struct le *le, void *arg)
 	(void)re_hprintf(pf, "  %-10s %-10s %2llus (%s)\n",
 			 ct->met,
 			 statename(ct->state),
-			 tmr_get_expire(&ct->tmr)/1000,
+			 (unsigned long long)(tmr_get_expire(&ct->tmr)/1000),
 			 ct->branch);
 
 	return false;

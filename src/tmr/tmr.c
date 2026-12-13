@@ -16,6 +16,9 @@
 #include <re_tmr.h>
 #include <re_net.h>
 #include <re_main.h>
+#ifdef GX_RE_PORT
+#include "re_port.h"
+#endif
 
 
 #define DEBUG_MODULE "tmr"
@@ -89,7 +92,7 @@ int tmrl_alloc(struct tmrl **tmrl)
 static bool inspos_handler(struct le *le, void *arg)
 {
 	struct tmr *tmr = le->data;
-	const uint64_t now = *(uint64_t *)arg;
+	const re_msec_t now = *(re_msec_t *)arg;
 
 	return tmr->jfs <= now;
 }
@@ -98,7 +101,7 @@ static bool inspos_handler(struct le *le, void *arg)
 static bool inspos_handler_0(struct le *le, void *arg)
 {
 	struct tmr *tmr = le->data;
-	const uint64_t now = *(uint64_t *)arg;
+	const re_msec_t now = *(re_msec_t *)arg;
 
 	return tmr->jfs > now;
 }
@@ -107,7 +110,7 @@ static bool inspos_handler_0(struct le *le, void *arg)
 #if TMR_DEBUG
 static void call_handler(tmr_h *th, void *arg)
 {
-	const uint64_t tick = tmr_jiffies();
+	const re_msec_t tick = tmr_jiffies();
 	uint32_t diff;
 
 	/* Call handler */
@@ -130,7 +133,7 @@ static void call_handler(tmr_h *th, void *arg)
  */
 void tmr_poll(struct tmrl *tmrl)
 {
-	const uint64_t jfs = tmr_jiffies();
+	const re_msec_t jfs = tmr_jiffies();
 
 	if (!tmrl)
 		return;
@@ -169,6 +172,7 @@ void tmr_poll(struct tmrl *tmrl)
 }
 
 
+#ifndef GX_RE_SUBSET
 /**
  * Get the timer jiffies in microseconds
  *
@@ -214,6 +218,7 @@ uint64_t tmr_jiffies_usec(void)
 
 	return jfs;
 }
+#endif
 
 
 /**
@@ -221,9 +226,13 @@ uint64_t tmr_jiffies_usec(void)
  *
  * @return Jiffies in [ms]
  */
-uint64_t tmr_jiffies(void)
+re_msec_t tmr_jiffies(void)
 {
+#ifdef GX_RE_PORT
+	return re_port_msec();
+#else
 	return tmr_jiffies_usec() / 1000;
+#endif
 }
 
 
@@ -306,11 +315,11 @@ int tmr_timespec_get(struct timespec *tp, uint64_t offset)
  *
  * @return Number of [ms], or 0 if no active timers
  */
-uint64_t tmr_next_timeout(struct tmrl *tmrl)
+re_msec_t tmr_next_timeout(struct tmrl *tmrl)
 {
-	const uint64_t jif = tmr_jiffies();
+	const re_msec_t jif = tmr_jiffies();
 	const struct tmr *tmr;
-	uint64_t ret = 0;
+	re_msec_t ret = 0;
 
 	if (!tmrl)
 		return 0;
@@ -395,7 +404,7 @@ void tmr_init(struct tmr *tmr)
 }
 
 
-static void tmr_startcont_dbg(struct tmr *tmr, uint64_t delay, bool syncnow,
+static void tmr_startcont_dbg(struct tmr *tmr, re_msec_t delay, bool syncnow,
                    tmr_h *th, void *arg,
 		   const char *file, int line)
 {
@@ -464,14 +473,14 @@ static void tmr_startcont_dbg(struct tmr *tmr, uint64_t delay, bool syncnow,
 }
 
 
-void tmr_start_dbg(struct tmr *tmr, uint64_t delay, tmr_h *th, void *arg,
+void tmr_start_dbg(struct tmr *tmr, re_msec_t delay, tmr_h *th, void *arg,
 		   const char *file, int line)
 {
 	tmr_startcont_dbg(tmr, delay, true, th, arg, file, line);
 }
 
 
-void tmr_continue_dbg(struct tmr *tmr, uint64_t delay, tmr_h *th, void *arg,
+void tmr_continue_dbg(struct tmr *tmr, re_msec_t delay, tmr_h *th, void *arg,
 		   const char *file, int line)
 {
 	tmr_startcont_dbg(tmr, delay, false, th, arg, file, line);
@@ -496,9 +505,9 @@ void tmr_cancel(struct tmr *tmr)
  *
  * @return Time in [ms] until expiration
  */
-uint64_t tmr_get_expire(const struct tmr *tmr)
+re_msec_t tmr_get_expire(const struct tmr *tmr)
 {
-	uint64_t jfs;
+	re_msec_t jfs;
 
 	if (!tmr || !tmr->th)
 		return 0;

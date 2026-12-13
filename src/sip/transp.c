@@ -357,7 +357,7 @@ static void conn_keepalive_handler(void *arg)
 		return;
 	}
 
-	tmr_start(&conn->tmr, TCP_KEEPALIVE_TIMEOUT * 1000,
+	tmr_start(&conn->tmr, (re_msec_t)TCP_KEEPALIVE_TIMEOUT * 1000,
 		  conn_tmr_handler, conn);
 	tmr_start(&conn->tmr_ka, sip_keepalive_wait(conn->ka_interval),
 		  conn_keepalive_handler, conn);
@@ -583,7 +583,7 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 
 		if (!memcmp(mbuf_buf(conn->mb), "\r\n", 2)) {
 
-			tmr_start(&conn->tmr, TCP_IDLE_TIMEOUT * 1000,
+			tmr_start(&conn->tmr, (re_msec_t)TCP_IDLE_TIMEOUT * 1000,
 				  conn_tmr_handler, conn);
 
 			conn->mb->pos += 2;
@@ -666,7 +666,7 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 
 		msg_restart(conn);
 
-		tmr_start(&conn->tmr, TCP_IDLE_TIMEOUT * 1000,
+		tmr_start(&conn->tmr, (re_msec_t)TCP_IDLE_TIMEOUT * 1000,
 			  conn_tmr_handler, conn);
 
 		end = conn->mb->end;
@@ -866,7 +866,7 @@ static void tcp_connect_handler(const struct sa *paddr, void *arg)
 
 	conn->tp = transp->tls ? SIP_TRANSP_TLS : SIP_TRANSP_TCP;
 
-	tmr_start(&conn->tmr, TCP_ACCEPT_TIMEOUT * 1000,
+	tmr_start(&conn->tmr, (re_msec_t)TCP_ACCEPT_TIMEOUT * 1000,
 		  conn_tmr_handler, conn);
 
  out:
@@ -1032,7 +1032,7 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 	}
 #endif
 
-	tmr_start(&conn->tmr, TCP_IDLE_TIMEOUT * 1000, conn_tmr_handler, conn);
+	tmr_start(&conn->tmr, (re_msec_t)TCP_IDLE_TIMEOUT * 1000, conn_tmr_handler, conn);
 
  enqueue:
 	qent = mem_zalloc(sizeof(*qent), qent_destructor);
@@ -1132,7 +1132,7 @@ static void websock_recv_handler(const struct websock_hdr *hdr,
 	if (mb->end <= 4)
 		return;
 
-	tmr_start(&conn->tmr, TCP_IDLE_TIMEOUT * 1000, conn_tmr_handler, conn);
+	tmr_start(&conn->tmr, (re_msec_t)TCP_IDLE_TIMEOUT * 1000, conn_tmr_handler, conn);
 
 	start = mb->pos;
 
@@ -1290,7 +1290,7 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
 		goto out;
 	}
 
-	tmr_start(&conn->tmr, TCP_IDLE_TIMEOUT * 1000, conn_tmr_handler, conn);
+	tmr_start(&conn->tmr, (re_msec_t)TCP_IDLE_TIMEOUT * 1000, conn_tmr_handler, conn);
 
  enqueue:
 	qent = mem_zalloc(sizeof(*qent), qent_destructor);

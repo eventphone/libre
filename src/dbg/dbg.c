@@ -23,7 +23,7 @@
 
 /** Debug configuration */
 static struct {
-	uint64_t tick;         /**< Init ticks             */
+	re_msec_t tick;        /**< Init ticks             */
 	int level;             /**< Current debug level    */
 	enum dbg_flags flags;  /**< Debug flags            */
 	dbg_print_h *ph;       /**< Optional print handler */
@@ -125,12 +125,13 @@ static void dbg_vprintf(int level, const char *fmt, va_list ap)
 	}
 
 	if (dbg.flags & DBG_TIME) {
-		const uint64_t ticks = tmr_jiffies();
+		const re_msec_t ticks = tmr_jiffies();
 
 		if (0 == dbg.tick)
 			dbg.tick = tmr_jiffies();
 
-		(void)re_fprintf(stderr, "[%09llu] ", ticks - dbg.tick);
+		(void)re_fprintf(stderr, "[%09llu] ",
+				 (unsigned long long)(ticks - dbg.tick));
 	}
 
 	(void)re_vfprintf(stderr, fmt, ap);
