@@ -65,6 +65,7 @@ static int attr_decode_rtpmap(struct sdp_media *m, const struct pl *pl)
 {
 	struct pl id, name, srate, ch;
 	struct sdp_format *fmt;
+	uint32_t rate, chn;
 	int err;
 
 	if (!m)
@@ -72,6 +73,13 @@ static int attr_decode_rtpmap(struct sdp_media *m, const struct pl *pl)
 
 	if (re_regex(pl->p, pl->l, "[^ ]+ [^/]+/[0-9]+[/]*[^]*",
 		     &id, &name, &srate, NULL, &ch))
+		return EBADMSG;
+
+	/* A clock rate of 32 bits, 1 to 255 channels (pl_u32() is 0 for
+	 * anything else) */
+	rate = pl_u32(&srate);
+	chn = ch.l ? pl_u32(&ch) : 1;
+	if (!rate || !chn || chn > 255)
 		return EBADMSG;
 
 	fmt = sdp_format_find(&m->rfmtl, &id);
@@ -84,8 +92,8 @@ static int attr_decode_rtpmap(struct sdp_media *m, const struct pl *pl)
 	if (err)
 		return err;
 
-	fmt->srate = pl_u32(&srate);
-	fmt->ch = ch.l ? pl_u32(&ch) : 1;
+	fmt->srate = rate;
+	fmt->ch = (uint8_t)chn;
 
 	return 0;
 }
@@ -184,6 +192,10 @@ static int media_decode(struct sdp_media **mp, struct sdp_session *sess,
 
 	/* Digits only, 0 to 65535 */
 	if (pl_port(&port, &pn))
+		return EBADMSG;
+
+	/* At least one format (RFC 4566 5.14) */
+	if (re_regex(fmtv.p, fmtv.l, " [^ ]+", NULL))
 		return EBADMSG;
 
 	m = list_ledata(*mp ? (*mp)->le.next : sess->medial.head);
