@@ -146,7 +146,8 @@ int rtcp_vencode(struct mbuf *mb, enum rtcp_type type, uint32_t count,
 	void *arg;
 	int err = 0;
 
-	if (!mb)
+	/* the header's count has 5 bits: more would run into P and V */
+	if (!mb || count > 31)
 		return EINVAL;
 
 	pos = mb->pos;
