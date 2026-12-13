@@ -31,9 +31,15 @@
 #include "sip.h"
 
 
-/* one SIP message over TCP, header and body, at most this many octets;
- * sizes are added in 32 bits */
+#ifdef GX_RE_PORT
+#include "re_port.h"
+/* gx: one SIP message over TCP, header and body, at most this many
+ * octets (docs/sip.md); counted in 32 bits, as size_t and int may have
+ * 16. */
+#define TCP_MSG_MAX ((uint32_t)GX_RE_MSG_MAX)
+#else
 #define TCP_MSG_MAX ((uint32_t)65536)
+#endif
 
 #define DEBUG_MODULE "transp"
 #define DEBUG_LEVEL 5
