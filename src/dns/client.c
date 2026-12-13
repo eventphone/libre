@@ -429,7 +429,7 @@ static void tcp_recv_handler(struct mbuf *mbrx, void *arg)
 
 	/* more data ? */
 	if (mbuf_get_left(mbrx) > 0) {
-		DEBUG_INFO("%u bytes of tcp data left\n", mbuf_get_left(mbrx));
+		DEBUG_INFO("%zu bytes of tcp data left\n", mbuf_get_left(mbrx));
 		goto next;
 	}
 
