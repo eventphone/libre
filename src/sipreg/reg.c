@@ -25,6 +25,10 @@ enum {
 	MAX_REWRITES    = 2,
 };
 
+/* Longest registration taken from a server: one day. Keeps the refresh
+ * time (seconds * rwait * 10) within 32 bits. */
+#define MAX_EXPIRES 86400ul
+
 
 /** Defines a SIP Registration client */
 struct sipreg {
@@ -223,6 +227,27 @@ static void start_outbound(struct sipreg *reg, const struct sip_msg *msg)
 }
 
 
+/* an Expires value in seconds; one beyond 32 bits is MAX_EXPIRES
+ * (pl_u32() gives 0 for it, which would mean unregistered) */
+static uint32_t expires_val(const struct pl *pl)
+{
+	const uint32_t v = pl_u32(pl);
+	bool nonzero = false;
+	size_t i;
+
+	if (v || !pl->l)
+		return v;
+
+	for (i = 0; i < pl->l; i++) {
+		if (pl->p[i] < '0' || pl->p[i] > '9')
+			return 0;
+		nonzero = nonzero || pl->p[i] != '0';
+	}
+
+	return nonzero ? MAX_EXPIRES : 0;
+}
+
+
 static bool contact_handler(const struct sip_hdr *hdr,
 			    const struct sip_msg *msg, void *arg)
 {
@@ -256,10 +281,10 @@ static bool contact_handler(const struct sip_hdr *hdr,
 		return false;
 
 	if (!msg_param_decode(&c.params, "expires", &pval)) {
-		reg->wait = pl_u32(&pval);
+		reg->wait = expires_val(&pval);
 	}
 	else if (pl_isset(&msg->expires))
-		reg->wait = pl_u32(&msg->expires);
+		reg->wait = expires_val(&msg->expires);
 	else
 		reg->wait = DEFAULT_EXPIRES;
 
@@ -315,6 +340,7 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 		sip_msg_hdr_apply(msg, true, SIP_HDR_CONTACT, contact_handler,
 				  reg);
 		reg->registered = reg->wait > 0;
+		reg->wait = min(reg->wait, MAX_EXPIRES);
 		reg->pexpires = reg->wait;
 		reg->wait *= reg->rwait * (1000 / 100);
 		reg->failc = 0;
