@@ -457,6 +457,12 @@ static int request(struct sipreg *reg, bool reset_ls)
 		sip_loopstate_reset(&reg->ls);
 	}
 
+	/* one request at a time. One still running (a refresh, when
+	 * sipreg_unregister() comes) is abandoned: under the same pointer,
+	 * its end would clear the new one's, and the sipreg could then be
+	 * freed while the new one still runs. */
+	reg->req = mem_deref(reg->req);
+
 	return sip_drequestf(&reg->req, reg->sip, true, "REGISTER", reg->dlg,
 			     0, reg->auth, send_handler, response_handler, reg,
 			     "%s"
