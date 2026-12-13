@@ -45,15 +45,16 @@ int base64_encode(const uint8_t *in, size_t ilen, char *out, size_t *olen)
 		uint32_t v;
 		int pad = 0;
 
-		v  = *in++ << 16;
+		/* In 32 bits: int may have 16; one octet per char */
+		v  = (uint32_t)(*in++ & 0xffu) << 16;
 		if (in < in_end) {
-			v |= *in++ << 8;
+			v |= (uint32_t)(*in++ & 0xffu) << 8;
 		}
 		else {
 			++pad;
 		}
 		if (in < in_end) {
-			v |= *in++ << 0;
+			v |= (uint32_t)(*in++ & 0xffu) << 0;
 		}
 		else {
 			++pad;
@@ -96,15 +97,16 @@ int base64url_encode(const uint8_t *in, size_t ilen, char *out, size_t *olen)
 		uint32_t v;
 		int pad = 0;
 
-		v  = *in++ << 16;
+		/* In 32 bits: int may have 16; one octet per char */
+		v  = (uint32_t)(*in++ & 0xffu) << 16;
 		if (in < in_end) {
-			v |= *in++ << 8;
+			v |= (uint32_t)(*in++ & 0xffu) << 8;
 		}
 		else {
 			++pad;
 		}
 		if (in < in_end) {
-			v |= *in++ << 0;
+			v |= (uint32_t)(*in++ & 0xffu) << 0;
 		}
 		else {
 			++pad;
@@ -167,7 +169,7 @@ static inline uint32_t b64val(char c)
 	else if ('/' == c || '_' == c)
 		return 63;
 	else if ('=' == c)
-		return 1<<24; /* special trick */
+		return (uint32_t)1 << 24; /* special trick */
 	else
 		return 0;
 }
@@ -206,17 +208,17 @@ int base64_decode(const char *in, size_t ilen, uint8_t *out, size_t *olen)
 		if (in < in_end)
 			v |= b64val(*in++) << 6;
 		else
-			v |= (1<<24) << 6; /* padding fallback */
+			v |= (uint32_t)1 << 30; /* padding fallback */
 
 		if (in < in_end)
 			v |= b64val(*in++) << 0;
 		else
-			v |= (1<<24) << 0; /* padding fallback */
+			v |= (uint32_t)1 << 24; /* padding fallback */
 
-		*out++ = v>>16;
-		if (!(v & (1<<30)))
+		*out++ = (v>>16) & 0xff;
+		if (!(v & ((uint32_t)1 << 30)))
 			*out++ = (v>>8) & 0xff;
-		if (!(v & (1<<24)))
+		if (!(v & ((uint32_t)1 << 24)))
 			*out++ = (v>>0) & 0xff;
 	}
 
