@@ -656,6 +656,7 @@ static int print_handler_dyn(const char *p, size_t size, void *arg)
 }
 
 
+#ifndef GX_RE_NO_STDIO
 struct strm_print {
 	FILE *f;
 	size_t n;
@@ -753,6 +754,8 @@ int re_vprintf_s(const char *fmt, va_list ap)
 	return re_vfprintf_s(stdout, fmt, ap);
 }
 
+
+#endif /* GX_RE_NO_STDIO */
 
 /**
  * Print a formatted string to a buffer, using va_list
@@ -925,6 +928,7 @@ int _re_hprintf_s(struct re_printf *pf, const char *fmt, ...)
 }
 
 
+#ifndef GX_RE_NO_STDIO
 /**
  * Print a formatted string to a file stream
  *
@@ -1006,6 +1010,8 @@ int _re_printf_s(const char *fmt, ...)
 	return n;
 }
 
+
+#endif /* GX_RE_NO_STDIO */
 
 /**
  * Print a formatted string to a buffer
