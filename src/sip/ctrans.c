@@ -277,6 +277,72 @@ static void invite_response(struct sip_ctrans *ct, const struct sip_msg *msg)
 }
 
 
+/* the value of the request's header name (or its compact form) in mb,
+ * as libre wrote it: one line, no folding. -> 0, or ENOENT */
+static int req_header(struct pl *val, const struct mbuf *mb,
+		      const char *name, const char *compact)
+{
+	const char *p   = (const char *)mb->buf;
+	const char *end = p + mb->end;
+
+	while (p < end) {
+		const char *eol = memchr(p, '\n', (size_t)(end - p));
+		const char *le  = eol ? eol : end;
+		const char *c   = memchr(p, ':', (size_t)(le - p));
+		struct pl n;
+
+		if (le - p <= 1)
+			break;          /* the blank line */
+
+		if (c) {
+			n.p = p;
+			n.l = (size_t)(c - p);
+			while (n.l && (n.p[n.l - 1] == ' ' ||
+				       n.p[n.l - 1] == '\t'))
+				--n.l;
+
+			if (!pl_strcasecmp(&n, name) ||
+			    (compact && !pl_strcasecmp(&n, compact))) {
+				++c;
+				while (c < le && (*c == ' ' || *c == '\t'))
+					++c;
+				val->p = c;
+				val->l = (size_t)(le - c);
+				if (val->l && val->p[val->l - 1] == '\r')
+					--val->l;
+				return 0;
+			}
+		}
+
+		p = le + 1;
+	}
+
+	return ENOENT;
+}
+
+
+/* whether msg carries the Call-ID and CSeq number of the request it
+ * answers (RFC 3261 8.2.6.2). The branch and method alone match a
+ * transaction (17.1.3); a response that doesn't copy the rest is no
+ * answer to it. Read from the request as sent: decoding it would draw a
+ * random tag. */
+static bool response_matches(const struct sip_ctrans *ct,
+			     const struct sip_msg *msg)
+{
+	struct pl callid, cseq, num;
+
+	if (req_header(&callid, ct->mb, "Call-ID", "i") ||
+	    pl_cmp(&callid, &msg->callid))
+		return false;
+
+	if (req_header(&cseq, ct->mb, "CSeq", NULL) ||
+	    re_regex(cseq.p, cseq.l, "[0-9]+", &num))
+		return false;
+
+	return pl_u32(&num) == msg->cseq.num;
+}
+
+
 static bool response_handler(const struct sip_msg *msg, void *arg)
 {
 	struct sip_ctrans *ct;
@@ -287,6 +353,10 @@ static bool response_handler(const struct sip_msg *msg, void *arg)
 				     cmp_handler, (void *)msg));
 	if (!ct)
 		return false;
+
+	/* not an answer to it: dropped */
+	if (!response_matches(ct, msg))
+		return true;
 
 	if (ct->invite) {
 		invite_response(ct, msg);
