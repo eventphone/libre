@@ -163,7 +163,7 @@ static int comp_unescape(struct re_printf *pf, const struct pl *pl, esc_h *eh)
 				err = pf->vph(&b, 1, pf->arg);
 			}
 			else {
-				DEBUG_WARNING("unescape: short uri (%u)\n", i);
+				DEBUG_WARNING("unescape: short uri (%zu)\n", i);
 				return EBADMSG;
 			}
 		}

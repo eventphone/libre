@@ -548,7 +548,7 @@ int rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
 
 	if (mb->pos < RTP_HEADER_SIZE) {
 		DEBUG_WARNING("rtp_send: buffer must have space for"
-			      " rtp header (pos=%u, end=%u)\n",
+			      " rtp header (pos=%zu, end=%zu)\n",
 			      mb->pos, mb->end);
 		return EBADMSG;
 	}
@@ -601,7 +601,7 @@ int rtp_resend(struct rtp_sock *rs, uint16_t seq, const struct sa *dst,
 
 	if (mb->pos < RTP_HEADER_SIZE) {
 		DEBUG_WARNING("rtp_resend: buffer must have space for"
-			      " rtp header (pos=%u, end=%u)\n",
+			      " rtp header (pos=%zu, end=%zu)\n",
 			      mb->pos, mb->end);
 		return EBADMSG;
 	}
