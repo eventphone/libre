@@ -31,6 +31,7 @@ struct sip_request {
 	char *met;
 	char *uri;
 	char *host;
+	char *aname;   /* name of the A/AAAA queries */
 	char *branch;
 	struct mbuf *mb;
 	sip_send_h *sendh;
@@ -93,6 +94,7 @@ static void destructor(void *arg)
 	mem_deref(req->met);
 	mem_deref(req->uri);
 	mem_deref(req->host);
+	mem_deref(req->aname);
 	mem_deref(req->branch);
 	mem_deref(req->mb);
 }
@@ -568,16 +570,37 @@ static void srv_handler(int err, const struct dnshdr *hdr, struct list *ansl,
 }
 
 
+/* CNAME links followed from the name asked for */
+enum { ADDR_CNAME_MAX = 8 };
+
+
 static void addr_handler(int err, const struct dnshdr *hdr, struct list *ansl,
 			 struct list *authl, struct list *addl, void *arg)
 {
 	struct sip_request *req = arg;
+	const char *name = req->aname;
+	const struct dnsrr *cname;
+	unsigned int i;
 	(void)hdr;
 	(void)authl;
 	(void)addl;
 
-	dns_rrlist_apply2(ansl, NULL, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_CLASS_IN,
-			  false, rr_append_handler, &req->addrl);
+	/* Only records for the name asked for, directly or through CNAMEs
+	 * in the same answer. The chain is followed one link at a time:
+	 * a recursive walk takes a record once per path to it, and a few
+	 * CNAMEs that loop make that thousands of copies. */
+	for (i = 0; name && i < ADDR_CNAME_MAX; i++) {
+		cname = dns_rrlist_find(ansl, name, DNS_TYPE_CNAME,
+					DNS_CLASS_IN, false);
+		if (!cname)
+			break;
+		name = cname->rdata.cname.cname;
+	}
+
+	if (name)
+		dns_rrlist_apply2(ansl, name, DNS_TYPE_A, DNS_TYPE_AAAA,
+				  DNS_CLASS_IN, false, rr_append_handler,
+				  &req->addrl);
 
 	/* wait for other (A/AAAA) query to complete */
 	if (req->dnsq || req->dnsq2)
@@ -618,6 +641,13 @@ static int srv_lookup(struct sip_request *req, const char *domain)
 static int addr_lookup(struct sip_request *req, const char *name)
 {
 	int err;
+
+	if (name != req->aname) {
+		req->aname = mem_deref(req->aname);
+		err = str_dup(&req->aname, name);
+		if (err)
+			return err;
+	}
 
 	if (sip_transp_supported(req->sip, req->tp, AF_INET)) {
 
