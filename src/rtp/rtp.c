@@ -576,9 +576,17 @@ int rtp_decode(struct rtp_sock *rs, struct mbuf *mb,
  *
  * @return 0 for success, otherwise errorcode
  */
+#ifdef GX_RE_SUBSET
+/* jfs_rt in 32 bits: no uint64_t on the C55x; unread, since its only
+ * reader, the RTCP session, isn't built (the GXP firmware's docs/libre.md). */
+int rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
+	     bool marker, uint8_t pt, uint32_t ts, uint32_t jfs_rt,
+	     struct mbuf *mb)
+#else
 int rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
 	     bool marker, uint8_t pt, uint32_t ts, uint64_t jfs_rt,
 	     struct mbuf *mb)
+#endif
 {
 	size_t pos;
 	int err;
@@ -601,7 +609,9 @@ int rtp_send(struct rtp_sock *rs, const struct sa *dst, bool ext,
 	if (err)
 		return err;
 
-#ifndef GX_RE_SUBSET
+#ifdef GX_RE_SUBSET
+	(void)jfs_rt;
+#else
 	if (rs->rtcp) {
 		rtcp_sess_tx_rtp(rs->rtcp, ts, jfs_rt,
 				 mbuf_get_left(mb));
