@@ -238,6 +238,7 @@ static void target_refresh_handler(struct sipsess_sock *sock,
 	struct mbuf *desc = NULL;
 	char m[256];
 	int err;
+	bool dropped;
 
 	sess = sipsess_find(sock, msg);
 	if (!sess || sess->terminated) {
@@ -300,10 +301,21 @@ static void target_refresh_handler(struct sipsess_sock *sock,
 
 	/* pending modifications considered outdated;
 	   sdp may have changed in above exchange */
-	sess->desc = mem_deref(sess->desc);
+	/* one still waiting to go out (sipsess_modify() pending,
+	 * or the wait after 491 or 500) is dropped and reported, as
+	 * the refused handler's ECANCELED; one already out stays,
+	 * for a challenge's resend, and its response settles it */
+	dropped = sess->desc && (sess->modify_pending || sess->tmr.th);
+	if (dropped || !sess->req)
+		sess->desc = mem_deref(sess->desc);
 	sess->modify_pending = false;
 	tmr_cancel(&sess->tmr);
 	mem_deref(desc);
+
+	/* last, so the handler sees libre's state settled and may
+	 * offer again */
+	if (dropped && sess->refusedh)
+		sess->refusedh(ECANCELED, NULL, sess->arg);
 }
 
 
