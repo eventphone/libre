@@ -88,6 +88,12 @@ struct sip_conn {
 
 	enum sip_transp tp;
 	struct websock_conn *websock_conn;
+	/* the message being received, from mb's position: octets
+	 * searched for the end of its headers, whether a LF and only CRs
+	 * came last, and its length once its headers are decoded */
+	size_t eoh_scan;
+	bool eoh_lf;
+	size_t need;
 };
 
 
@@ -479,6 +485,40 @@ static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 }
 
 
+/* whether the headers from mb's position on are complete: a LF, any
+ * CRs and a second LF end them, as in sip_msg_decode(). The search goes
+ * on where the last one stopped, so each octet is looked at once. */
+static bool eoh_found(struct sip_conn *conn)
+{
+	const uint8_t *p = mbuf_buf(conn->mb);
+	const size_t l = mbuf_get_left(conn->mb);
+	size_t i;
+
+	for (i = conn->eoh_scan; i < l; i++) {
+		if (p[i] == '\n') {
+			if (conn->eoh_lf)
+				return true;
+			conn->eoh_lf = true;
+		}
+		else if (p[i] != '\r') {
+			conn->eoh_lf = false;
+		}
+	}
+
+	conn->eoh_scan = i;
+	return false;
+}
+
+
+/* the next message starts at mb's position */
+static void msg_restart(struct sip_conn *conn)
+{
+	conn->eoh_scan = 0;
+	conn->eoh_lf = false;
+	conn->need = 0;
+}
+
+
 static void tcp_recv_handler(struct mbuf *mb, void *arg)
 {
 	struct sip_conn *conn = arg;
@@ -514,6 +554,7 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 				  conn_tmr_handler, conn);
 
 			conn->mb->pos += 2;
+			msg_restart(conn);
 
 			if (mbuf_get_left(conn->mb) >= 2 &&
 			    !memcmp(mbuf_buf(conn->mb), "\r\n", 2)) {
@@ -541,6 +582,20 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 
 		pos = conn->mb->pos;
 
+		/* decoded only once its headers are complete, and then
+		 * again once its body is there: decoding after every segment
+		 * took time quadratic in the message's length */
+		if (!conn->need) {
+			if (!eoh_found(conn)) {
+				err = ((uint32_t)mbuf_get_left(conn->mb) >
+				       TCP_MSG_MAX) ? EOVERFLOW : 0;
+				break;
+			}
+		}
+		else if (mbuf_get_left(conn->mb) < conn->need) {
+			break;
+		}
+
 		err = sip_msg_decode(&msg, conn->mb);
 		if (err) {
 			/* headers still without their end */
@@ -567,10 +622,13 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 		}
 
 		if (mbuf_get_left(conn->mb) < clen) {
+			conn->need = (conn->mb->pos - pos) + (size_t)clen;
 			conn->mb->pos = pos;
 			mem_deref(msg);
 			break;
 		}
+
+		msg_restart(conn);
 
 		tmr_start(&conn->tmr, TCP_IDLE_TIMEOUT * 1000,
 			  conn_tmr_handler, conn);
