@@ -485,7 +485,8 @@ static int media_encode(const struct sdp_media *m, struct mbuf *mb, bool offer)
 
 	err |= mbuf_printf(mb, "a=%s\r\n", disabled ?
 		sdp_dir_name(SDP_INACTIVE) :
-		sdp_dir_name(offer ? m->ldir : m->ldir & m->rdir));
+		sdp_dir_name(offer ? m->ldir :
+			     (enum sdp_dir)(m->ldir & m->rdir)));
 
 	for (le = m->lattrl.head; le; le = le->next)
 		err |= mbuf_printf(mb, "%H", sdp_attr_print, le->data);
