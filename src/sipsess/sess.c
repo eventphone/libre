@@ -75,6 +75,7 @@ static bool termwait(struct sipsess *sess)
 	sess->infoh   = NULL;
 	sess->referh  = NULL;
 	sess->closeh  = internal_close_handler;
+	sess->refusedh = NULL;
 	sess->arg     = sess;
 
 	tmr_cancel(&sess->tmr);
@@ -227,6 +228,31 @@ int sipsess_set_prack_handler(struct sipsess *sess, sipsess_prack_h *prackh)
 		return EINVAL;
 
 	sess->prackh = prackh;
+
+	return 0;
+}
+
+
+/**
+ * Set the handler for a re-INVITE of ours that ended without an
+ * answer taken: a final response of 300 or more that isn't retried (401
+ * or 407 answered with credentials, 491, 500 with Retry-After are), a
+ * 2xx without a usable answer, or a transport error other than a
+ * timeout. Not called when the session terminates (408, 481, a timeout)
+ * or was terminated. The handler must not dereference the session.
+ *
+ * @param sess      SIP Session
+ * @param refusedh  Refused handler, NULL for none
+ *
+ * @return 0 if success, otherwise errorcode
+ */
+int sipsess_set_refused_handler(struct sipsess *sess,
+				sipsess_refused_h *refusedh)
+{
+	if (!sess)
+		return EINVAL;
+
+	sess->refusedh = refusedh;
 
 	return 0;
 }
