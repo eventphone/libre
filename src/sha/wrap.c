@@ -16,6 +16,8 @@
 #define SHA1 wolfSSL_SHA1
 #endif
 #endif
+#elif defined (GX_RE_PORT)
+#include "re_port.h"
 #elif defined (__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #elif defined (WIN32)
@@ -96,6 +98,8 @@ void sha256(const uint8_t *d, size_t n, uint8_t *md)
 {
 #ifdef USE_OPENSSL
 	(void)SHA256(d, n, md);
+#elif defined (GX_RE_PORT)
+	gx_re_sha256(d, n, md);
 #elif defined (__APPLE__)
 	CC_SHA256(d, (uint32_t)n, md);
 #elif defined (WIN32)

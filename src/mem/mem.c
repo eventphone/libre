@@ -14,6 +14,9 @@
 #include <re_btrace.h>
 #include <re_thread.h>
 #include <re_atomic.h>
+#ifdef GX_RE_PORT
+#include "re_port.h"
+#endif
 
 
 #define DEBUG_MODULE "mem"
@@ -160,7 +163,11 @@ void *mem_alloc(size_t size, mem_destroy_h *dh)
 	mem_unlock();
 #endif
 
+#ifdef GX_RE_PORT
+	m = re_port_alloc(mem_header_size + size);
+#else
 	m = malloc(mem_header_size + size);
+#endif
 	if (!m)
 		return NULL;
 
@@ -251,7 +258,12 @@ void *mem_realloc(void *data, size_t size)
 	mem_unlock();
 #endif
 
+#ifdef GX_RE_PORT
+	m2 = re_port_realloc(m, mem_header_size + m->size,
+			     mem_header_size + size);
+#else
 	m2 = realloc(m, mem_header_size + size);
+#endif
 
 #if MEM_DEBUG
 	mem_lock();
@@ -357,6 +369,9 @@ void *mem_ref(void *data)
 void *mem_deref(void *data)
 {
 	struct mem *m;
+#ifdef GX_RE_PORT
+	size_t msize;
+#endif
 
 	if (!data)
 		return NULL;
@@ -382,9 +397,18 @@ void *mem_deref(void *data)
 	mem_unlock();
 #endif
 
+#ifdef GX_RE_PORT
+	/* STAT_DEREF() overwrites the header */
+	msize = mem_header_size + m->size;
+#endif
+
 	STAT_DEREF(m);
 
+#ifdef GX_RE_PORT
+	re_port_free(m, msize);
+#else
 	free(m);
+#endif
 
 	return NULL;
 }

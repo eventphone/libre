@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <openssl/evp.h>
 #include <openssl/md5.h>
+#elif defined (GX_RE_PORT)
+#include "re_port.h"
 #elif defined (__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #elif defined (WIN32)
@@ -43,6 +45,8 @@ void md5(const uint8_t *d, size_t n, uint8_t *md)
 	EVP_DigestUpdate(ctx, d, n);
 	EVP_DigestFinal_ex(ctx, md, NULL);
 	EVP_MD_CTX_free(ctx);
+#elif defined (GX_RE_PORT)
+	gx_re_md5(d, n, md);
 #elif defined (__APPLE__)
 	CC_MD5(d, (unsigned int)n, md);
 
