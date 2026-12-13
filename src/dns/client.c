@@ -242,7 +242,7 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
 	uint32_t nv[3];
 	struct dnsquery dq;
 	int err = 0;
-	int64_t ttl;
+	uint32_t ttl;
 
 	if (!dnsc || !mb)
 		return EINVAL;
@@ -363,7 +363,8 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
 	/* Cache DNS query with TTL timeout */
 	hash_append(dnsc->ht_query_cache, hash_joaat_str_ci(q->name), &q->le,
 		    q);
-	DEBUG_INFO("cache %s. (id: %d) %d secs\n", q->name, q->id, ttl);
+	DEBUG_INFO("cache %s. (id: %d) %lu secs\n", q->name, q->id,
+		   (unsigned long)ttl);
 	/* Fallback to 100ms for faster unit tests */
 	tmr_start(&q->tmr_ttl, ttl > 1 ? (re_msec_t)ttl * 1000 : 100,
 		  ttl_timeout_handler, q);
