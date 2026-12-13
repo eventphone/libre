@@ -14,6 +14,7 @@
 #include <re_tmr.h>
 #include <re_msg.h>
 #include <re_sip.h>
+#include <re_sys.h>
 #include <re_sipsess.h>
 #include "sipsess.h"
 
@@ -244,6 +245,24 @@ struct sipsess *sipsess_find(struct sipsess_sock *sock,
 	return list_ledata(hash_lookup(sock->ht_sess,
 				       hash_joaat_pl(&msg->callid),
 				       cmp_handler, (void *)msg));
+}
+
+
+/**
+ * The time to wait before a request answered with 491 is sent again
+ * (RFC 3261 14.1): a random time from 2.1 to 4 s for the owner of the
+ * Call-ID, from 0 to 2 s for the other side, in units of 10 ms.
+ *
+ * @param sess SIP Session
+ *
+ * @return Time to wait in [ms]
+ */
+uint32_t sipsess_wait_491(const struct sipsess *sess)
+{
+	if (sess->owner)
+		return 2100 + 10 * (uint32_t)(rand_u16() % 191);
+
+	return 10 * (uint32_t)(rand_u16() % 201);
 }
 
 

@@ -102,7 +102,8 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 			return;
 
 		case 491:
-			tmr_start(&sess->tmr, sess->owner ? 3000 : 1000,
+			/* random, as RFC 3261 14.1 */
+			tmr_start(&sess->tmr, sipsess_wait_491(sess),
 				  tmr_handler, sess);
 			return;
 
