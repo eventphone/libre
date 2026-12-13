@@ -18,6 +18,31 @@
 enum {DEFAULT_SIZE=512};
 
 
+/* Room for size more chars at pos: grows the buffer to the larger of the
+ * end of the write and twice its size. pos + size and the doubling are
+ * checked, as size_t has only 16 bits on some targets. */
+static int mbuf_grow(struct mbuf *mb, size_t size)
+{
+	size_t rsize, dsize;
+
+	if (size > (size_t)-1 - mb->pos)
+		return ENOMEM;
+
+	rsize = mb->pos + size;
+	if (rsize <= mb->size)
+		return 0;
+
+	if (!mb->size)
+		dsize = DEFAULT_SIZE;
+	else if (mb->size > (size_t)-1 / 2)
+		dsize = rsize;
+	else
+		dsize = mb->size * 2;
+
+	return mbuf_resize(mb, MAX(rsize, dsize));
+}
+
+
 static void mbuf_destructor(void *data)
 {
 	struct mbuf *mb = data;
@@ -234,22 +259,14 @@ int mbuf_shift(struct mbuf *mb, ssize_t shift)
  */
 int mbuf_write_mem(struct mbuf *mb, const uint8_t *buf, size_t size)
 {
-	size_t rsize;
+	int err;
 
 	if (!mb || !buf)
 		return EINVAL;
 
-	rsize = mb->pos + size;
-
-	if (rsize > mb->size) {
-		const size_t dsize = mb->size ? (mb->size * 2)
-			: DEFAULT_SIZE;
-		int err;
-
-		err = mbuf_resize(mb, MAX(rsize, dsize));
-		if (err)
-			return err;
-	}
+	err = mbuf_grow(mb, size);
+	if (err)
+		return err;
 
 	memcpy(mb->buf + mb->pos, buf, size);
 
@@ -655,22 +672,14 @@ int mbuf_write_pl_skip(struct mbuf *mb, const struct pl *pl,
  */
 int mbuf_fill(struct mbuf *mb, uint8_t c, size_t n)
 {
-	size_t rsize;
+	int err;
 
 	if (!mb || !n)
 		return EINVAL;
 
-	rsize = mb->pos + n;
-
-	if (rsize > mb->size) {
-		const size_t dsize = mb->size ? (mb->size * 2)
-			: DEFAULT_SIZE;
-		int err;
-
-		err = mbuf_resize(mb, MAX(rsize, dsize));
-		if (err)
-			return err;
-	}
+	err = mbuf_grow(mb, n);
+	if (err)
+		return err;
 
 	memset(mb->buf + mb->pos, c, n);
 
