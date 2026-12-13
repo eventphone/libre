@@ -82,7 +82,7 @@ struct dnsrr {
 	char *name;
 	uint16_t type;
 	uint16_t dnsclass;
-	int64_t ttl;
+	uint32_t ttl;
 	uint16_t rdlen;
 	union {
 		struct {
@@ -165,7 +165,7 @@ const char *dns_hdr_opcodename(uint8_t opcode);
 const char *dns_hdr_rcodename(uint8_t rcode);
 struct dnsrr *dns_rr_alloc(void);
 int  dns_rr_dup(struct dnsrr **rrp, const struct dnsrr *rr);
-int  dns_rr_encode(struct mbuf *mb, const struct dnsrr *rr, int64_t ttl_offs,
+int  dns_rr_encode(struct mbuf *mb, const struct dnsrr *rr, uint32_t ttl_offs,
 		   struct hash *ht_dname, size_t start);
 int  dns_rr_decode(struct mbuf *mb, struct dnsrr **rr, size_t start);
 bool dns_rr_cmp(const struct dnsrr *rr1, const struct dnsrr *rr2, bool rdata);
