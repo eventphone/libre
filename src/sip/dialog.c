@@ -118,7 +118,8 @@ int sip_dialog_alloc(struct sip_dialog **dlgp,
 		return ENOMEM;
 
 	dlg->hash = hash_fast_str(from_uri);
-	dlg->lseq = rand_u16();
+	/* Random below 2^31 (RFC 3261 8.1.1.5) */
+	dlg->lseq = rand_u32() & 0x7fffffff;
 	dlg->tp   = SIP_TRANSP_NONE;
 
 	err = str_dup(&dlg->uri, uri);
@@ -217,7 +218,8 @@ int sip_dialog_accept(struct sip_dialog **dlgp, const struct sip_msg *msg)
 		return ENOMEM;
 
 	dlg->hash = rand_u32();
-	dlg->lseq = rand_u16();
+	/* Random below 2^31 (RFC 3261 8.1.1.5) */
+	dlg->lseq = rand_u32() & 0x7fffffff;
 	dlg->rseq = msg->cseq.num;
 	dlg->tp   = msg->tp;
 
