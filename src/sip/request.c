@@ -297,8 +297,13 @@ static int request_next(struct sip_request *req)
 	struct sa dst;
 	int err;
 
+	/* gx: canceled while the address lookup ran: nothing is sent.
+	 * ECONNABORTED, not upstream's ECANCELED: cl55's <errno.h> has
+	 * none, and the one re_gx.h defines means to sipsess's refused
+	 * handler that an offer of ours was superseded, which the UA then
+	 * sends again */
 	if (req->canceled)
-		return ECANCELED;
+		return ECONNABORTED;
 
  again:
 	rr = list_ledata(req->addrl.head);
