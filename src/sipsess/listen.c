@@ -241,7 +241,9 @@ static void target_refresh_handler(struct sipsess_sock *sock,
 
 	sess = sipsess_find(sock, msg);
 	if (!sess || sess->terminated) {
-		(void)sip_treply(NULL, sip, msg, 481, "Call Does Not Exist");
+		/* without a transaction, as for BYE: a flood would keep
+		 * each request and its answer for 32 s */
+		(void)sip_reply(sip, msg, 481, "Call Does Not Exist");
 		return;
 	}
 
