@@ -17,6 +17,7 @@
 #include <re_msg.h>
 #include <re_sip.h>
 #include <re_sipreg.h>
+#include <re_httpauth.h>
 
 
 enum {
@@ -266,6 +267,29 @@ static bool contact_handler(const struct sip_hdr *hdr,
 }
 
 
+/* a digest challenge with stale=true: the credentials were right but
+ * the nonce had expired (RFC 7616 3.3) */
+static bool stale_handler(const struct sip_hdr *hdr,
+			  const struct sip_msg *msg, void *arg)
+{
+	struct httpauth_digest_chall ch;
+	(void)msg;
+	(void)arg;
+
+	return !httpauth_digest_challenge_decode(&ch, &hdr->val) &&
+		pl_isset(&ch.stale) && !pl_strcasecmp(&ch.stale, "true");
+}
+
+
+static bool stale_challenge(const struct sip_msg *msg)
+{
+	return sip_msg_hdr_apply(msg, true, SIP_HDR_WWW_AUTHENTICATE,
+				 stale_handler, NULL) ||
+		sip_msg_hdr_apply(msg, true, SIP_HDR_PROXY_AUTHENTICATE,
+				  stale_handler, NULL);
+}
+
+
 static void response_handler(int err, const struct sip_msg *msg, void *arg)
 {
 	const struct sip_hdr *minexp;
@@ -307,7 +331,10 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 
 	case 401:
 	case 407:
-		if (reg->ls.failc > 1 && last_scode == msg->scode) {
+		/* a stale nonce is answered again, up to
+		 * sip_request_loops()' limit */
+		if (reg->ls.failc > 1 && last_scode == msg->scode &&
+		    !stale_challenge(msg)) {
 			reg->failc++;
 			goto out;
 		}
