@@ -33,6 +33,7 @@ struct sipsess {
 	sipsess_close_h *closeh;
 	sipsess_redirect_h *redirecth;
 	sipsess_prack_h *prackh;
+	sipsess_refused_h *refusedh;  /* see sipsess_set_refused_handler() */
 	void *arg;
 	uint32_t rel_seq;
 	bool owner;
