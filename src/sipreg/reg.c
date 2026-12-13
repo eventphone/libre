@@ -34,6 +34,7 @@ enum {
 struct sipreg {
 	struct sip_loopstate ls;
 	struct sa laddr;
+	struct sa dst;      /* where the last request went */
 	struct sa caddr;     /**< Contact address learned from Via */
 	struct sa oldaddr;   /**< Stale binding to remove, if any  */
 	struct tmr tmr;
@@ -438,9 +439,9 @@ static int send_handler(enum sip_transp tp, struct sa *src,
 	int err;
 
 	(void)contp;
-	(void)dst;
 
 	reg->tp = tp;
+	reg->dst = *dst;
 	if (reg->srcport && tp != SIP_TRANSP_UDP)
 		sa_set_port(src, reg->srcport);
 
@@ -671,6 +672,20 @@ int sipreg_set_rwait(struct sipreg *reg, uint32_t rwait)
 const struct sa *sipreg_laddr(const struct sipreg *reg)
 {
 	return reg ? &reg->laddr : NULL;
+}
+
+
+/**
+ * Get the address the last request of a SIP Registration client was
+ * sent to
+ *
+ * @param reg SIP Registration client
+ *
+ * @return Destination address, NULL before the first request was sent
+ */
+const struct sa *sipreg_dst(const struct sipreg *reg)
+{
+	return (reg && sa_isset(&reg->dst, SA_ADDR)) ? &reg->dst : NULL;
 }
 
 
