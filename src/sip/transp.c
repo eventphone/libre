@@ -27,6 +27,10 @@
 #include "sip.h"
 
 
+/* one SIP message over TCP, header and body, at most this many octets;
+ * sizes are added in 32 bits */
+#define TCP_MSG_MAX ((uint32_t)65536)
+
 #define DEBUG_MODULE "transp"
 #define DEBUG_LEVEL 5
 #include <re_dbg.h>
@@ -37,7 +41,6 @@ enum {
 	TCP_IDLE_TIMEOUT      = 900,
 	TCP_KEEPALIVE_TIMEOUT = 10,
 	TCP_KEEPALIVE_INTVAL  = 120,
-	TCP_BUFSIZE_MAX       = 65536,
 };
 
 
@@ -489,11 +492,6 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 			goto out;
 
 		conn->mb->pos = pos;
-
-		if (mbuf_get_left(conn->mb) > TCP_BUFSIZE_MAX) {
-			err = EOVERFLOW;
-			goto out;
-		}
 	}
 	else {
 		conn->mb = mem_ref(mb);
@@ -542,8 +540,10 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 
 		err = sip_msg_decode(&msg, conn->mb);
 		if (err) {
+			/* headers still without their end */
 			if (err == ENODATA)
-				err = 0;
+				err = ((uint32_t)mbuf_get_left(conn->mb) >
+				       TCP_MSG_MAX) ? EOVERFLOW : 0;
 			break;
 		}
 
@@ -554,6 +554,14 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 		}
 
 		clen = pl_u32(&msg->clen);
+
+		/* the whole message, before waiting for its body */
+		if (clen > TCP_MSG_MAX ||
+		    (uint32_t)(conn->mb->pos - pos) + clen > TCP_MSG_MAX) {
+			mem_deref(msg);
+			err = EOVERFLOW;
+			break;
+		}
 
 		if (mbuf_get_left(conn->mb) < clen) {
 			conn->mb->pos = pos;
