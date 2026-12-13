@@ -360,7 +360,8 @@ static bool have_essential_fields(const struct sip_msg *msg)
 	return false;
 }
 
-static void sip_recv(struct sip *sip, const struct sip_msg *msg,
+/* -> true if the request filter dropped msg */
+static bool sip_recv(struct sip *sip, const struct sip_msg *msg,
 		     size_t start)
 {
 	struct le *le = sip->lsnrl.head;
@@ -371,17 +372,22 @@ static void sip_recv(struct sip *sip, const struct sip_msg *msg,
 			    sip->arg);
 	}
 
+	/* before anything could answer it */
+	if (msg->req && sip->reqfilth &&
+	    sip->reqfilth(msg, sip->reqfiltarg))
+		return true;
+
 	if (msg->req) {
 		if (!have_essential_fields(msg)){
 			(void)sip_reply(sip, msg, 400, "Bad Request");
-			return;
+			return false;
 		}
 	}
 
 	/* check consistency between CSeq method and that of request line */
 	if (msg->req && pl_casecmp(&(msg->cseq.met), &(msg->met))){
 		(void)sip_reply(sip, msg, 400, "Bad Request");
-		return;
+		return false;
 	}
 
 	while (le) {
@@ -393,7 +399,7 @@ static void sip_recv(struct sip *sip, const struct sip_msg *msg,
 			continue;
 
 		if (lsnr->msgh(msg, lsnr->arg))
-			return;
+			return false;
 	}
 
 	if (msg->req) {
@@ -412,6 +418,8 @@ static void sip_recv(struct sip *sip, const struct sip_msg *msg,
 				 " %u %r (%r)\n", &msg->src,
 				 msg->scode, &msg->reason, &msg->cseq.met);
 	}
+
+	return false;
 }
 
 
@@ -479,7 +487,7 @@ static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 	msg->tp = SIP_TRANSP_UDP;
 	sa_set_scopeid(&msg->src, sa_scopeid(&transp->laddr));
 
-	sip_recv(transp->sip, msg, 0);
+	(void)sip_recv(transp->sip, msg, 0);
 
 	mem_deref(msg);
 }
@@ -644,7 +652,12 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 		msg->dst = conn->laddr;
 		msg->tp = conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP;
 
-		sip_recv(conn->sip, msg, 0);
+		/* a request the filter dropped closes the connection */
+		if (sip_recv(conn->sip, msg, 0)) {
+			mem_deref(msg);
+			err = EACCES;
+			break;
+		}
 		mem_deref(msg);
 
 		if (end <= conn->mb->end) {

@@ -308,6 +308,26 @@ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh)
 }
 
 
+/**
+ * Set a filter for incoming requests. It sees every request before
+ * the transaction layer and the listeners; a request for which it returns
+ * true is dropped without an answer, and over TCP the connection it came
+ * on is closed. Responses don't pass it.
+ *
+ * @param sip     SIP stack instance
+ * @param filterh Filter handler, NULL for none
+ * @param arg     Handler argument
+ */
+void sip_set_reqfilter(struct sip *sip, sip_msg_h *filterh, void *arg)
+{
+	if (!sip)
+		return;
+
+	sip->reqfilth = filterh;
+	sip->reqfiltarg = arg;
+}
+
+
 struct sip_conncfg *sip_conncfg_find(struct sip *sip,
 				     const struct sa *paddr)
 {

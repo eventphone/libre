@@ -306,6 +306,7 @@ int  sip_send_conn(struct sip *sip, void *sock, enum sip_transp tp,
 		   const struct sa *dst, char *host, struct mbuf *mb,
 		   sip_conn_h *connh, void *arg);
 void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh);
+void sip_set_reqfilter(struct sip *sip, sip_msg_h *filterh, void *arg);
 
 
 /* transport */
