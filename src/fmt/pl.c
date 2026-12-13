@@ -524,10 +524,12 @@ int pl_bool(bool *val, const struct pl *pl)
  */
 int pl_hex(const struct pl *pl, uint8_t *hex, size_t len)
 {
+	size_t i;
+
 	if (!pl_isset(pl) || !hex || (pl->l != (2 * len)))
 		return EINVAL;
 
-	for (size_t i = 0; i < pl->l; i += 2) {
+	for (i = 0; i < pl->l; i += 2) {
 		hex[i/2]  = ch_hex(*(pl->p + i)) << 4;
 		hex[i/2] += ch_hex(*(pl->p + i +1));
 	}
@@ -1003,9 +1005,10 @@ void pl_strip_html(struct pl *pl)
 		return;
 
 	char *w = (char *)r;
+	size_t len;
 
 	/* Reference: https://html.spec.whatwg.org/multipage/parsing.html */
-	for (size_t len = pl->l - (size_t)(r - pl->p); len--; r++) {
+	for (len = pl->l - (size_t)(r - pl->p); len--; r++) {
 		if (in_tag) {
 			if (*r == '>')
 				in_tag = false;

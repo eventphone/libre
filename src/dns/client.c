@@ -152,6 +152,7 @@ static void query_abort(struct dns_query *q)
 
 static void query_destructor(void *data)
 {
+	int i;
 	struct dns_query *q = data;
 
 	query_abort(q);
@@ -160,7 +161,7 @@ static void query_destructor(void *data)
 	mem_deref(q->name);
 	list_unlink(&q->le_hdl);
 
-	for (int i = 0; i < RRLV_MAX; i++) {
+	for (i = 0; i < RRLV_MAX; i++) {
 		(void)list_apply(q->rrlv[i], true, rr_unlink_handler, NULL);
 		mem_deref(q->rrlv[i]);
 	}
@@ -236,6 +237,7 @@ static void ttl_timeout_handler(void *arg)
 static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
 		      const struct dns_query *expect)
 {
+	uint32_t i, j;
 	struct dns_query *q = NULL;
 	uint32_t nv[3];
 	struct dnsquery dq;
@@ -288,7 +290,7 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
 	nv[2] = dq.hdr.nadd;
 
 	DEBUG_INFO("--- ANSWER SECTION id: %d ---\n", q->id);
-	for (uint32_t i = 0; i < RE_ARRAY_SIZE(nv); i++) {
+	for (i = 0; i < RE_ARRAY_SIZE(nv); i++) {
 		uint32_t l = nv[i];
 
 		if (l > RR_MAX) {
@@ -296,7 +298,7 @@ static int reply_recv(struct dnsc *dnsc, struct mbuf *mb,
 			DEBUG_WARNING("limit rr records %d\n", l);
 		}
 
-		for (uint32_t j = 0; j < l; j++) {
+		for (j = 0; j < l; j++) {
 
 			struct dnsrr *rr = NULL;
 
@@ -800,6 +802,7 @@ static void hdl_tmr_cache(void *arg)
 
 static bool query_cache_handler(struct dns_query *q)
 {
+	int i;
 	struct dnsquery dq;
 	const struct dns_query *qc = NULL;
 	struct le *le;
@@ -817,7 +820,7 @@ static bool query_cache_handler(struct dns_query *q)
 		return false;
 
 
-	for (int i = 0; i < RRLV_MAX; i++) {
+	for (i = 0; i < RRLV_MAX; i++) {
 		LIST_FOREACH(qc->rrlv[i], le)
 		{
 			struct dnsrr *rr = le->data;
@@ -1031,6 +1034,7 @@ static int query(struct dns_query **qp, struct dnsc *dnsc, uint8_t opcode,
 		 const struct sa *srvv, const uint32_t *srvc,
 		 bool aa, bool rd, dns_query_h *qh, void *arg)
 {
+	int i;
 	struct dns_query *q = NULL;
 	struct dnshdr hdr;
 	int err = 0;
@@ -1092,7 +1096,7 @@ static int query(struct dns_query **qp, struct dnsc *dnsc, uint8_t opcode,
 	if (query_cache_handler(q))
 		goto out;
 
-	for (int i = 0; i < RRLV_MAX; i++) {
+	for (i = 0; i < RRLV_MAX; i++) {
 		q->rrlv[i] = mem_alloc(sizeof(struct list), NULL);
 		if (!q->rrlv[i])
 			goto nmerr;

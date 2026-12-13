@@ -224,10 +224,12 @@ static const struct sip_transport *transp_find(struct sip *sip,
 static struct le *transp_apply_all(struct sip *sip, enum sip_transp tp, int af,
 				   list_apply_h ah, void *arg)
 {
+	struct le *le;
+
 	if (!ah)
 		return NULL;
 
-	for (struct le *le = sip->transpl.head; le; le = le->next) {
+	for (le = sip->transpl.head; le; le = le->next) {
 
 		const struct sip_transport *transp = le->data;
 		const struct sa *laddr = &transp->laddr;
@@ -2126,13 +2128,15 @@ int  sip_settos(struct sip *sip, uint8_t tos)
 static void sip_transports_print(struct re_printf *pf, const struct sip* sip)
 {
 	uint32_t mask = 0;
+	struct le *le;
+	uint8_t i;
 
-	for (struct le *le = sip->transpl.head; le; le = le->next) {
+	for (le = sip->transpl.head; le; le = le->next) {
 		const struct sip_transport *transp = le->data;
 		mask |= (1 << transp->tp);
 	}
 
-	for (uint8_t i = 0; i < SIP_TRANSPC; ++i) {
+	for (i = 0; i < SIP_TRANSPC; ++i) {
 		if (mask==0 || (0 != (mask & (1u << i))))
 			(void)re_hprintf(pf, "  %s\n", sip_transp_name(i));
 	}
