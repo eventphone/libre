@@ -252,14 +252,11 @@ static bool auth_handler(const struct sip_hdr *hdr, const struct sip_msg *msg,
 			goto out;
 	}
 	else {
-		bool stale = false;
-		pl_bool(&stale, &ch.stale);
-
-		/* Some broken servers forget to set stale=true */
-		if (!stale && realm->nc > 2)
-			stale = pl_strcmp(&ch.nonce, realm->nonce);
-
-		if (!stale) {
+		/* gx: a repeated challenge without stale=true means the
+		 * credentials were wrong (RFC 7616 3.3), however often the
+		 * nonce was used, and only "true" says stale; sipreg/reg.c
+		 * decides the same for REGISTER */
+		if (!pl_isset(&ch.stale) || pl_strcasecmp(&ch.stale, "true")) {
 			err = EAUTH;
 			goto out;
 		}
