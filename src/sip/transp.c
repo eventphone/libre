@@ -606,6 +606,27 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 		conn->mb = mb;
 	}
 
+	/* keep only what is still unread. Octets already taken (CRLF
+	 * keepalives split between segments) piled up in front of it, past
+	 * the message limit. */
+	if (!err && conn->mb && conn->mb->pos) {
+		const size_t left = mbuf_get_left(conn->mb);
+
+		mb = left ? mbuf_alloc(left) : NULL;
+		if (left && !mb) {
+			err = ENOMEM;
+			goto out;
+		}
+
+		if (mb) {
+			(void)mbuf_write_mem(mb, mbuf_buf(conn->mb), left);
+			mb->pos = 0;
+		}
+
+		mem_deref(conn->mb);
+		conn->mb = mb;
+	}
+
  out:
 	if (err)
 		conn_close(conn, err);
