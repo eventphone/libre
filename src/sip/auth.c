@@ -166,6 +166,16 @@ static bool cmp_handler(struct le *le, void *arg)
 }
 
 
+/* A realm taken from this response's challenges and not answered yet */
+static bool fresh_handler(struct le *le, void *arg)
+{
+	struct realm *realm = le->data;
+	struct pl *chrealm = arg;
+
+	return realm->nc == 1 && 0 == pl_strcasecmp(chrealm, realm->realm);
+}
+
+
 static bool auth_handler(const struct sip_hdr *hdr, const struct sip_msg *msg,
 			 void *arg)
 {
@@ -187,6 +197,29 @@ static bool auth_handler(const struct sip_hdr *hdr, const struct sip_msg *msg,
 	    pl_strcasecmp(&ch.algorithm, "sha-256")) {
 		err = ENOSYS;
 		goto out;
+	}
+
+	/* One answer per realm. Of several challenges for it, SHA-256 is
+	 * taken over MD5 whatever their order: local policy as RFC 8760
+	 * section 2.4 allows, as an MD5 answer is the cheaper one to attack
+	 * offline. Otherwise the topmost stays. */
+	realm = list_ledata(list_apply(&auth->realml, true, fresh_handler,
+				       &ch.realm));
+	if (realm) {
+		if (pl_strcasecmp(&ch.algorithm, "sha-256") ||
+		    !str_casecmp(realm->algorithm, "sha-256"))
+			return false;
+
+		realm->algorithm = mem_deref(realm->algorithm);
+		realm->nonce	 = mem_deref(realm->nonce);
+		realm->qop	 = mem_deref(realm->qop);
+		realm->opaque	 = mem_deref(realm->opaque);
+
+		err = pl_strdup(&realm->algorithm, &ch.algorithm);
+		if (err)
+			goto out;
+
+		goto challenge;
 	}
 
 	realm = list_ledata(list_apply(&auth->realml, true, cmp_handler,
@@ -231,6 +264,7 @@ static bool auth_handler(const struct sip_hdr *hdr, const struct sip_msg *msg,
 		realm->opaque	 = mem_deref(realm->opaque);
 	}
 
+challenge:
 	realm->hdr = hdr->id;
 	realm->nc  = 1;
 
