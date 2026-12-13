@@ -1409,6 +1409,405 @@ out:
 }
 
 
+/* CNAME loops in DNS replies, for test_sip_dns_cname_loop() */
+enum cname_loop_case {
+	LOOP_SRV_ADDITIONAL,	/* in the SRV reply's additional section */
+	LOOP_ADDR_ANSWER,	/* in the answer to the A query */
+	LOOP_NAPTR_ADDITIONAL,	/* in the NAPTR reply's additional section */
+	CHAIN_LONGEST,		/* a chain of distinct CNAMEs to the A record,
+				 * as long as it may be, in the A answer */
+	CHAIN_TOO_LONG,		/* the same, one link longer */
+};
+
+/* 31 CNAMEs and one record fill the 32 records the client takes from
+ * a section */
+enum { LOOP_CNAMES = 31 };
+
+/* The CNAME links the request follows */
+enum { CHAIN_LINKS = 16 };
+
+struct cname_loop {
+	enum cname_loop_case lcase;
+	struct udp_sock *dns_us;
+	struct sip *peer;
+	struct sip_lsnr *lsnr;
+	struct sa peer_addr;
+	unsigned int n_req;
+	bool done;
+	int err;
+	uint16_t scode;
+};
+
+
+static int loop_rr(struct list *l, const char *name, uint16_t type,
+		   struct dnsrr **rrp)
+{
+	struct dnsrr *rr = dns_rr_alloc();
+	int err;
+
+	if (!rr)
+		return ENOMEM;
+
+	rr->type = type;
+	rr->dnsclass = DNS_CLASS_IN;
+	rr->ttl = 60;
+	list_append(l, &rr->le, rr);
+
+	err = str_dup(&rr->name, name);
+	if (rrp)
+		*rrp = rr;
+
+	return err;
+}
+
+
+/* n CNAMEs that point name at itself */
+static int loop_cnames(struct list *l, const char *name, unsigned int n)
+{
+	struct dnsrr *rr;
+	int err = 0;
+
+	while (n-- && !err) {
+		err = loop_rr(l, name, DNS_TYPE_CNAME, &rr);
+		if (!err)
+			err = str_dup(&rr->rdata.cname.cname, name);
+	}
+
+	return err;
+}
+
+
+static int loop_a(struct list *l, const char *name, const struct sa *addr)
+{
+	struct dnsrr *rr;
+	int err = loop_rr(l, name, DNS_TYPE_A, &rr);
+
+	if (!err)
+		rr->rdata.a.addr = sa_in(addr);
+
+	return err;
+}
+
+
+/* n CNAMEs from name through c1.example.com to cn.example.com, which
+ * owns the A record */
+static int loop_chain(struct list *l, const char *name, unsigned int n,
+		      const struct sa *addr)
+{
+	char *owner = NULL, *target = NULL;
+	struct dnsrr *rr;
+	unsigned int i;
+	int err;
+
+	err = str_dup(&owner, name);
+
+	for (i = 1; i <= n && !err; i++) {
+
+		err = re_sdprintf(&target, "c%u.example.com", i);
+		if (!err)
+			err = loop_rr(l, owner, DNS_TYPE_CNAME, &rr);
+		if (!err)
+			err = str_dup(&rr->rdata.cname.cname, target);
+
+		mem_deref(owner);
+		owner = target;
+		target = NULL;
+	}
+
+	if (!err)
+		err = loop_a(l, owner, addr);
+
+	mem_deref(owner);
+
+	return err;
+}
+
+
+static int loop_srv(struct list *l, const char *name, const char *target,
+		    uint16_t port)
+{
+	struct dnsrr *rr;
+	int err = loop_rr(l, name, DNS_TYPE_SRV, &rr);
+
+	if (err)
+		return err;
+
+	rr->rdata.srv.pri = 10;
+	rr->rdata.srv.weight = 10;
+	rr->rdata.srv.port = port;
+
+	return str_dup(&rr->rdata.srv.target, target);
+}
+
+
+static int loop_answer(const struct cname_loop *cl, const char *qname,
+		       uint16_t type, struct list *ansl, struct list *addl)
+{
+	const uint16_t port = sa_port(&cl->peer_addr);
+	struct dnsrr *rr;
+	int err = 0;
+
+	if (type == DNS_TYPE_NAPTR && !str_casecmp(qname, "example.com")) {
+
+		err = loop_rr(ansl, qname, DNS_TYPE_NAPTR, &rr);
+		if (err)
+			return err;
+
+		rr->rdata.naptr.order = 10;
+		rr->rdata.naptr.pref = 10;
+		err  = str_dup(&rr->rdata.naptr.flags, "s");
+		err |= str_dup(&rr->rdata.naptr.services, "SIP+D2U");
+		err |= str_dup(&rr->rdata.naptr.regexp, "");
+		err |= str_dup(&rr->rdata.naptr.replace,
+			       "_sip._udp.example.com");
+		if (err)
+			return err;
+
+		err = loop_cnames(addl, "_sip._udp.example.com", LOOP_CNAMES);
+		if (!err)
+			err = loop_srv(addl, "_sip._udp.example.com",
+				       "host.example.com", port);
+	}
+	else if (type == DNS_TYPE_SRV &&
+		 !str_casecmp(qname, "_sip._udp.example.com")) {
+
+		err = loop_srv(ansl, qname, "loop.example.com", port);
+		if (!err && cl->lcase == LOOP_SRV_ADDITIONAL) {
+			err = loop_cnames(addl, "loop.example.com",
+					  LOOP_CNAMES);
+			if (!err)
+				err = loop_a(addl, "loop.example.com",
+					     &cl->peer_addr);
+		}
+	}
+	else if (type == DNS_TYPE_A &&
+		 !str_casecmp(qname, "loop.example.com")) {
+
+		if (cl->lcase == CHAIN_LONGEST)
+			err = loop_chain(ansl, qname, CHAIN_LINKS,
+					 &cl->peer_addr);
+		else if (cl->lcase == CHAIN_TOO_LONG)
+			err = loop_chain(ansl, qname, CHAIN_LINKS + 1,
+					 &cl->peer_addr);
+		else {
+			err = loop_cnames(ansl, qname, LOOP_CNAMES);
+			if (!err)
+				err = loop_a(ansl, qname, &cl->peer_addr);
+		}
+	}
+	else if (type == DNS_TYPE_A &&
+		 !str_casecmp(qname, "host.example.com")) {
+
+		err = loop_a(ansl, qname, &cl->peer_addr);
+	}
+
+	return err;
+}
+
+
+static void loop_dns_recv(const struct sa *src, struct mbuf *mb, void *arg)
+{
+	struct cname_loop *cl = arg;
+	struct list ansl = LIST_INIT;
+	struct list addl = LIST_INIT;
+	struct mbuf *rep = NULL;
+	struct dnshdr hdr;
+	char *qname = NULL;
+	size_t start = mb->pos;
+	uint16_t type;
+	struct le *le;
+	int err;
+
+	if (dns_hdr_decode(mb, &hdr) || hdr.qr || hdr.nq != 1)
+		return;
+
+	if (dns_dname_decode(mb, &qname, start) || mbuf_get_left(mb) < 4)
+		goto out;
+
+	type = ntohs(mbuf_read_u16(mb));
+	(void)mbuf_read_u16(mb);
+
+	err = loop_answer(cl, qname, type, &ansl, &addl);
+	if (err)
+		goto out;
+
+	rep = mbuf_alloc(2048);
+	if (!rep)
+		goto out;
+
+	hdr.qr    = true;
+	hdr.rcode = DNS_RCODE_OK;
+	hdr.nq    = 1;
+	hdr.nans  = (uint16_t)list_count(&ansl);
+	hdr.nauth = 0;
+	hdr.nadd  = (uint16_t)list_count(&addl);
+
+	err  = dns_hdr_encode(rep, &hdr);
+	err |= dns_dname_encode(rep, qname, NULL, 0, false);
+	err |= mbuf_write_u16(rep, htons(type));
+	err |= mbuf_write_u16(rep, htons(DNS_CLASS_IN));
+
+	LIST_FOREACH(&ansl, le)
+		err |= dns_rr_encode(rep, le->data, 0, NULL, 0);
+	LIST_FOREACH(&addl, le)
+		err |= dns_rr_encode(rep, le->data, 0, NULL, 0);
+
+	if (err)
+		goto out;
+
+	rep->pos = 0;
+	(void)udp_send(cl->dns_us, src, rep);
+
+ out:
+	list_flush(&ansl);
+	list_flush(&addl);
+	mem_deref(rep);
+	mem_deref(qname);
+}
+
+
+/* The peer answers every request with 503, which makes the client try
+ * the next address it has */
+static bool loop_peer_req(const struct sip_msg *msg, void *arg)
+{
+	struct cname_loop *cl = arg;
+
+	++cl->n_req;
+	(void)sip_reply(cl->peer, msg, 503, "Service Unavailable");
+
+	return true;
+}
+
+
+static void loop_resp_handler(int err, const struct sip_msg *msg,
+			      void *arg)
+{
+	struct cname_loop *cl = arg;
+
+	cl->err = err;
+	cl->scode = msg ? msg->scode : 0;
+	cl->done = true;
+	re_cancel();
+}
+
+
+static int do_sip_dns_cname_loop(enum cname_loop_case lcase)
+{
+	struct cname_loop cl;
+	struct dnsc *dnsc = NULL;
+	struct sip *sip = NULL;
+	struct sip_request *req = NULL;
+	struct sa laddr, dns_addr;
+	const char *uri;
+	int err;
+
+	memset(&cl, 0, sizeof(cl));
+	cl.lcase = lcase;
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	/* The peer: a SIP stack that answers 503 */
+	err = sip_alloc(&cl.peer, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(cl.peer, SIP_TRANSP_UDP, &laddr);
+	TEST_ERR(err);
+	err = sip_transp_laddr(cl.peer, &cl.peer_addr, SIP_TRANSP_UDP, NULL);
+	TEST_ERR(err);
+	err = sip_listen(&cl.lsnr, cl.peer, true, loop_peer_req, &cl);
+	TEST_ERR(err);
+
+	/* The DNS server */
+	err = udp_listen(&cl.dns_us, &laddr, loop_dns_recv, &cl);
+	TEST_ERR(err);
+	err = udp_local_get(cl.dns_us, &dns_addr);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_addr, 1);
+	TEST_ERR(err);
+
+	err = sip_alloc(&sip, dnsc, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_UDP, &laddr);
+	TEST_ERR(err);
+
+	/* without a transport, the request starts with a NAPTR query */
+	uri = (lcase == LOOP_NAPTR_ADDITIONAL) ? "sip:example.com"
+		: "sip:example.com;transport=udp";
+
+	err = sip_requestf(&req, sip, true, "OPTIONS", uri, NULL, NULL,
+			   NULL, loop_resp_handler, &cl,
+			   "To: <sip:example.com>\r\n"
+			   "From: <sip:test@127.0.0.1>;tag=cl1\r\n"
+			   "Call-ID: cname-loop@127.0.0.1\r\n"
+			   "CSeq: 1 OPTIONS\r\n"
+			   "Max-Forwards: 70\r\n"
+			   "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	err = re_main_timeout(2000);
+	TEST_ERR(err);
+
+	ASSERT_TRUE(cl.done);
+
+	if (lcase == CHAIN_TOO_LONG) {
+		/* No address: the request ends without being sent */
+		ASSERT_EQ(EDESTADDRREQ, cl.err);
+		ASSERT_EQ(0, cl.n_req);
+	}
+	else {
+		/* One address, tried once: the 503 ends the request */
+		ASSERT_EQ(0, cl.err);
+		ASSERT_EQ(503, cl.scode);
+		ASSERT_EQ(1, cl.n_req);
+	}
+
+ out:
+	mem_deref(req);
+	if (sip) {
+		sip_close(sip, true);
+		mem_deref(sip);
+	}
+	mem_deref(dnsc);
+	mem_deref(cl.dns_us);
+	mem_deref(cl.lsnr);
+	if (cl.peer) {
+		sip_close(cl.peer, true);
+		mem_deref(cl.peer);
+	}
+
+	return err;
+}
+
+
+/* CNAMEs that point a name at itself, in the reply to each of the
+ * request's three lookups: the record they lead to is taken once. A walk
+ * that recursed into every matching CNAME took it once per path, 2^21
+ * times for 31 CNAMEs. An ordinary chain of 16 CNAMEs still leads to
+ * the address; one of 17 leads to none. */
+int test_sip_dns_cname_loop(void)
+{
+	int err;
+
+	err = do_sip_dns_cname_loop(LOOP_SRV_ADDITIONAL);
+	TEST_ERR(err);
+
+	err = do_sip_dns_cname_loop(LOOP_ADDR_ANSWER);
+	TEST_ERR(err);
+
+	err = do_sip_dns_cname_loop(LOOP_NAPTR_ADDITIONAL);
+	TEST_ERR(err);
+
+	err = do_sip_dns_cname_loop(CHAIN_LONGEST);
+	TEST_ERR(err);
+
+	err = do_sip_dns_cname_loop(CHAIN_TOO_LONG);
+	TEST_ERR(err);
+
+ out:
+	return err;
+}
+
 #ifdef USE_TLS
 struct wss_test {
 	struct sip *cli;

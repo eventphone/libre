@@ -322,6 +322,7 @@ int test_sip_startline_dos(void);
 int test_sip_via(void);
 int test_sip_dns(void);
 int test_sip_dns_cancel(void);
+int test_sip_dns_cname_loop(void);
 int test_sip_transp_conn_close(void);
 int test_sip_transp_tcp_close(void);
 int test_sip_transp_udp_sock(void);
