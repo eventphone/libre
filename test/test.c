@@ -210,6 +210,8 @@ static const struct test tests[] = {
 	TEST(test_sip_startline_dos),
 	TEST(test_sip_via),
 	TEST(test_sip_transp_conn_close),
+	TEST(test_sip_transp_reqfilter_inbound),
+	TEST(test_sip_transp_reqfilter_outbound),
 	TEST(test_sip_transp_tcp_close),
 	TEST(test_sip_transp_udp_sock),
 #ifdef USE_TLS

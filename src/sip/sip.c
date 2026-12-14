@@ -311,8 +311,9 @@ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh)
 /**
  * Set a filter for incoming requests. It sees every request before
  * the transaction layer and the listeners; a request for which it returns
- * true is dropped without an answer, and over TCP the connection it came
- * on is closed. Responses don't pass it.
+ * true is dropped without an answer; over TCP or TLS, a connection the
+ * peer opened is closed as well, while one the stack opened stays open.
+ * Responses don't pass it.
  *
  * @param sip     SIP stack instance
  * @param filterh Filter handler, NULL for none

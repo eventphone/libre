@@ -1065,6 +1065,200 @@ out:
 }
 
 
+struct reqfilt_test {
+	struct tcp_sock *ts;
+	struct tcp_conn *tc;
+	unsigned filtered;
+	bool sent;
+	bool closed;
+	int err;
+};
+
+
+static const char reqfilt_req[] =
+	"MESSAGE sip:retest@127.0.0.1 SIP/2.0\r\n"
+	"Via: SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bKreqfilt\r\n"
+	"From: <sip:peer@127.0.0.1>;tag=1\r\n"
+	"To: <sip:retest@127.0.0.1>\r\n"
+	"Call-ID: reqfilt\r\n"
+	"CSeq: 1 MESSAGE\r\n"
+	"Max-Forwards: 70\r\n"
+	"Content-Length: 0\r\n"
+	"\r\n";
+
+
+static int reqfilt_send(struct reqfilt_test *rt)
+{
+	struct mbuf mb;
+
+	mb.buf  = (uint8_t *)reqfilt_req;
+	mb.size = sizeof(reqfilt_req) - 1;
+	mb.pos  = 0;
+	mb.end  = mb.size;
+
+	return tcp_send(rt->tc, &mb);
+}
+
+
+/* drops every request; the first one has the peer send a second */
+static bool reqfilt_filter(const struct sip_msg *msg, void *arg)
+{
+	struct reqfilt_test *rt = arg;
+	(void)msg;
+
+	if (++rt->filtered == 1)
+		rt->err = reqfilt_send(rt);
+	else
+		re_cancel();
+
+	return true;
+}
+
+
+static void reqfilt_estab_handler(void *arg)
+{
+	struct reqfilt_test *rt = arg;
+
+	rt->sent = true;
+	rt->err = reqfilt_send(rt);
+	if (rt->err)
+		re_cancel();
+}
+
+
+/* the peer's first request goes out once the stack's own arrived */
+static void reqfilt_recv_handler(struct mbuf *mb, void *arg)
+{
+	struct reqfilt_test *rt = arg;
+	(void)mb;
+
+	if (rt->sent)
+		return;
+
+	rt->sent = true;
+	rt->err = reqfilt_send(rt);
+	if (rt->err)
+		re_cancel();
+}
+
+
+static void reqfilt_close_handler(int err, void *arg)
+{
+	struct reqfilt_test *rt = arg;
+	(void)err;
+
+	rt->closed = true;
+	re_cancel();
+}
+
+
+static void reqfilt_conn_handler(const struct sa *peer, void *arg)
+{
+	struct reqfilt_test *rt = arg;
+	(void)peer;
+
+	rt->err = tcp_accept(&rt->tc, rt->ts, NULL, reqfilt_recv_handler,
+			     reqfilt_close_handler, rt);
+	if (rt->err)
+		re_cancel();
+}
+
+
+/* A request the filter drops on a connection the stack opened leaves the
+ * connection open: it may carry the registration and other requests. */
+int test_sip_transp_reqfilter_outbound(void)
+{
+	struct reqfilt_test rt = {0};
+	struct sip *sip = NULL;
+	struct sip_request *req = NULL;
+	struct sa laddr, srv;
+	char uri[64];
+	int err;
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = tcp_listen(&rt.ts, &laddr, reqfilt_conn_handler, &rt);
+	TEST_ERR(err);
+	err = tcp_local_get(rt.ts, &srv);
+	TEST_ERR(err);
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+	sip_set_reqfilter(sip, reqfilt_filter, &rt);
+
+	re_snprintf(uri, sizeof(uri), "sip:test@%J;transport=tcp", &srv);
+
+	/* opens the connection the peer then sends its requests on */
+	err = sip_requestf(&req, sip, true, "OPTIONS", uri, NULL, NULL,
+			   NULL, NULL, NULL, "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+	TEST_ERR(rt.err);
+
+	ASSERT_EQ(2, rt.filtered);
+	ASSERT_TRUE(!rt.closed);
+
+out:
+	mem_deref(req);
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+	mem_deref(rt.tc);
+	mem_deref(rt.ts);
+
+	return err;
+}
+
+
+/* A request the filter drops on a connection the peer opened closes the
+ * connection. */
+int test_sip_transp_reqfilter_inbound(void)
+{
+	struct reqfilt_test rt = {0};
+	struct sip *sip = NULL;
+	struct sa laddr, srv;
+	int err;
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+	sip_set_reqfilter(sip, reqfilt_filter, &rt);
+
+	err = sip_transp_laddr(sip, &srv, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+
+	err = tcp_connect(&rt.tc, &srv, reqfilt_estab_handler,
+			  reqfilt_recv_handler, reqfilt_close_handler, &rt);
+	TEST_ERR(err);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+	TEST_ERR(rt.err);
+
+	ASSERT_EQ(1, rt.filtered);
+	ASSERT_TRUE(rt.closed);
+
+out:
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+	mem_deref(rt.tc);
+
+	return err;
+}
+
+
 #ifdef USE_TLS
 struct sip_transp_tls {
 	struct sip *sip;
