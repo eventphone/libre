@@ -85,6 +85,7 @@ struct sip_conn {
 	struct sip *sip;
 	uint32_t ka_interval;
 	bool established;
+	bool inbound;      /* the peer opened it */
 
 	enum sip_transp tp;
 	struct websock_conn *websock_conn;
@@ -652,8 +653,11 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 		msg->dst = conn->laddr;
 		msg->tp = conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP;
 
-		/* a request the filter dropped closes the connection */
-		if (sip_recv(conn->sip, msg, 0)) {
+		/* a request the filter dropped closes a connection the
+		 * peer opened, even one the stack also sends its own
+		 * requests on. One we opened stays: it may carry the
+		 * registration and other requests. */
+		if (sip_recv(conn->sip, msg, 0) && conn->inbound) {
 			mem_deref(msg);
 			err = EACCES;
 			break;
@@ -811,8 +815,9 @@ static void tcp_connect_handler(const struct sa *paddr, void *arg)
 	hash_append(transp->sip->ht_conn, sa_hash(paddr, SA_ALL),
 		    &conn->he, conn);
 
-	conn->paddr = *paddr;
-	conn->sip   = transp->sip;
+	conn->paddr   = *paddr;
+	conn->sip     = transp->sip;
+	conn->inbound = true;
 
 	err = tcp_accept(&conn->tc, transp->sock, tcp_estab_handler,
 			 tcp_recv_handler, tcp_close_handler, conn);
