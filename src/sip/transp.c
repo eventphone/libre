@@ -81,6 +81,7 @@ struct sip_conn {
 	struct sa paddr;
 	struct tls_conn *sc;
 	struct tcp_conn *tc;
+	char *host;        /* TLS: the name it verifies; NULL inbound */
 	struct mbuf *mb;
 	struct sip *sip;
 	uint32_t ka_interval;
@@ -145,6 +146,7 @@ static void conn_destructor(void *arg)
 	hash_unlink(&conn->he);
 	mem_deref(conn->sc);
 	mem_deref(conn->tc);
+	mem_deref(conn->host);
 	mem_deref(conn->mb);
 	mem_deref(conn->websock_conn);
 }
@@ -232,8 +234,28 @@ static struct le *transp_apply_all(struct sip *sip, enum sip_transp tp, int af,
 }
 
 
+/* A TLS connection serves a request to a server name only if it
+ * verified that name: another name at the same address may have another
+ * certificate and other trust, and a connection the peer opened verified
+ * none. A request without a name (an ACK or a retransmission sent by
+ * address) or to an address, which no certificate is checked against by
+ * name, takes any connection to the address, as before. */
+static bool conn_host_match(const struct sip_conn *conn, const char *host)
+{
+	struct sa sa;
+
+	if (!host || 0 == sa_set_str(&sa, host, 0))
+		return true;
+
+	if (!conn->host)
+		return false;
+
+	return 0 == str_casecmp(conn->host, host);
+}
+
+
 static struct sip_conn *conn_find(struct sip *sip, const struct sa *paddr,
-				  bool secure)
+				  bool secure, const char *host)
 {
 	struct le *le;
 
@@ -250,6 +272,9 @@ static struct sip_conn *conn_find(struct sip *sip, const struct sa *paddr,
 			continue;
 
 		if (!sa_cmp(&conn->paddr, paddr, SA_ALL))
+			continue;
+
+		if (secure && !conn_host_match(conn, host))
 			continue;
 
 		return conn;
@@ -901,7 +926,7 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 	(void) host;
 #endif
 
-	conn = conn_find(sip, dst, secure);
+	conn = conn_find(sip, dst, secure, host);
 	if (conn) {
 		if (connh)
 			err = connh(&conn->laddr, dst, mb, arg);
@@ -1006,6 +1031,12 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 		err |= tls_set_verify_server(conn->sc, host);
 		if (err)
 			goto out;
+
+		if (host) {
+			err = str_dup(&conn->host, host);
+			if (err)
+				goto out;
+		}
 	}
 #endif
 
