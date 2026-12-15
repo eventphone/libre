@@ -324,6 +324,8 @@ int test_sip_dns(void);
 int test_sip_dns_cancel(void);
 int test_sip_dns_cname_loop(void);
 int test_sip_transp_conn_close(void);
+int test_sip_transp_tls_host(void);
+int test_sip_transp_tls_inbound_host(void);
 int test_sip_transp_tcp_close(void);
 int test_sip_transp_udp_sock(void);
 #ifdef USE_TLS

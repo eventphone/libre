@@ -214,6 +214,8 @@ static const struct test tests[] = {
 	TEST(test_sip_transp_udp_sock),
 #ifdef USE_TLS
 	TEST(test_sip_transp_add_client_cert),
+	TEST(test_sip_transp_tls_host),
+	TEST(test_sip_transp_tls_inbound_host),
 	TEST(test_sip_transp_wss_verify_host),
 #endif
 	TEST(test_fmt_trim),

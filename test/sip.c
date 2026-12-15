@@ -1066,6 +1066,239 @@ out:
 
 
 #ifdef USE_TLS
+struct tlshost_test {
+	struct tcp_sock *ts;
+	struct tcp_conn *tc[4];
+	unsigned accepted;
+	unsigned answered;
+	int resp_err;
+};
+
+
+/* the server side of a TLS connection: accepted, never answered */
+static void tlshost_conn_handler(const struct sa *peer, void *arg)
+{
+	struct tlshost_test *t = arg;
+	(void)peer;
+
+	if (t->accepted >= RE_ARRAY_SIZE(t->tc)) {
+		tcp_reject(t->ts);
+		return;
+	}
+
+	if (tcp_accept(&t->tc[t->accepted], t->ts, NULL, NULL, NULL, t))
+		return;
+
+	++t->accepted;
+}
+
+
+static void tlshost_resp_handler(int err, const struct sip_msg *msg,
+				 void *arg)
+{
+	struct tlshost_test *t = arg;
+	(void)msg;
+
+	++t->answered;
+	t->resp_err = err;
+	re_cancel();
+}
+
+
+static int tlshost_send(struct sip_request **reqp, struct sip *sip,
+			const char *host, uint16_t port,
+			struct tlshost_test *t)
+{
+	char uri[64];
+
+	re_snprintf(uri, sizeof(uri), "sip:test@%s:%u;transport=tls",
+		    host, port);
+
+	return sip_requestf(reqp, sip, true, "OPTIONS", uri, NULL, NULL,
+			    NULL, tlshost_resp_handler, t,
+			    "Content-Length: 0\r\n\r\n");
+}
+
+
+static int tlshost_dns(struct dns_server **dnssrvp, struct dnsc **dnscp)
+{
+	static const char *names[] = {"a.example", "A.EXAMPLE",
+				      "b.example"};
+	uint32_t lo = 0x7f000001;
+	size_t i;
+	int err;
+
+	err = dns_server_alloc(dnssrvp, "127.0.0.1");
+	if (err)
+		return err;
+
+	for (i = 0; i < RE_ARRAY_SIZE(names); i++) {
+		err = dns_server_add_a(*dnssrvp, names[i], lo, 1);
+		if (err)
+			return err;
+	}
+
+	return dnsc_alloc(dnscp, NULL, &(*dnssrvp)->addr, 1);
+}
+
+
+/* A TLS connection is reused for a request to the name it verifies,
+ * whatever the case, but not for another name at the same address,
+ * whose certificate and trust may differ; a request to the address
+ * itself takes any connection to it. */
+int test_sip_transp_tls_host(void)
+{
+	struct tlshost_test t;
+	struct dns_server *dnssrv = NULL;
+	struct dnsc *dnsc = NULL;
+	struct sip *sip = NULL;
+	struct tls *tls = NULL;
+	struct sip_request *req[4] = {NULL, NULL, NULL, NULL};
+	struct sa laddr, srv;
+	size_t i;
+	int err;
+
+	memset(&t, 0, sizeof(t));
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+	err = tcp_listen(&t.ts, &laddr, tlshost_conn_handler, &t);
+	TEST_ERR(err);
+	err = tcp_local_get(t.ts, &srv);
+	TEST_ERR(err);
+
+	err = tlshost_dns(&dnssrv, &dnsc);
+	TEST_ERR(err);
+
+	err = tls_alloc(&tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+	err = sip_alloc(&sip, dnsc, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_TLS, &laddr, tls);
+	TEST_ERR(err);
+
+	err = tlshost_send(&req[0], sip, "a.example", sa_port(&srv), &t);
+	TEST_ERR(err);
+	(void)re_main_timeout(200);
+	ASSERT_EQ(1, t.accepted);
+
+	/* the same name in another case: the same connection */
+	err = tlshost_send(&req[1], sip, "A.EXAMPLE", sa_port(&srv), &t);
+	TEST_ERR(err);
+	(void)re_main_timeout(200);
+	ASSERT_EQ(1, t.accepted);
+
+	/* another name at the same address: a connection of its own */
+	err = tlshost_send(&req[2], sip, "b.example", sa_port(&srv), &t);
+	TEST_ERR(err);
+	(void)re_main_timeout(200);
+	ASSERT_EQ(2, t.accepted);
+	ASSERT_EQ(0, t.answered);
+
+	/* the address itself, as a dialog's remote target may give it:
+	 * no name to verify, so a connection to the address serves */
+	err = tlshost_send(&req[3], sip, "127.0.0.1", sa_port(&srv), &t);
+	TEST_ERR(err);
+	(void)re_main_timeout(200);
+	ASSERT_EQ(2, t.accepted);
+	ASSERT_EQ(0, t.answered);
+
+out:
+	for (i = 0; i < RE_ARRAY_SIZE(req); i++)
+		mem_deref(req[i]);
+	if (sip) {
+		sip_close(sip, true);
+		mem_deref(sip);
+	}
+	for (i = 0; i < RE_ARRAY_SIZE(t.tc); i++)
+		mem_deref(t.tc[i]);
+	mem_deref(t.ts);
+	mem_deref(tls);
+	mem_deref(dnsc);
+	mem_deref(dnssrv);
+
+	return err;
+}
+
+
+static void tlshost_estab_handler(void *arg)
+{
+	(void)arg;
+	re_cancel();
+}
+
+
+/* A TLS connection the peer opened has verified no name: a request to a
+ * name at the peer's address doesn't go over it but opens its own
+ * connection (refused here, as nothing listens there). */
+int test_sip_transp_tls_inbound_host(void)
+{
+	struct tlshost_test t;
+	struct dns_server *dnssrv = NULL;
+	struct dnsc *dnsc = NULL;
+	struct sip *sip = NULL;
+	struct tls *tls = NULL;
+	struct sip_request *req = NULL;
+	struct tcp_conn *peer = NULL;
+	struct sa laddr, srv, paddr;
+	char keyfile[256];
+	int err;
+
+	memset(&t, 0, sizeof(t));
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = tlshost_dns(&dnssrv, &dnsc);
+	TEST_ERR(err);
+
+	re_snprintf(keyfile, sizeof(keyfile), "%s/server-ecdsa.pem",
+		    test_datapath());
+	err = tls_alloc(&tls, TLS_METHOD_TLS, keyfile, NULL);
+	TEST_ERR(err);
+	err = sip_alloc(&sip, dnsc, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_TLS, &laddr, tls);
+	TEST_ERR(err);
+	err = sip_transp_laddr(sip, &srv, SIP_TRANSP_TLS, &laddr);
+	TEST_ERR(err);
+
+	/* the peer opens a connection to the stack's TLS listener */
+	err = tcp_connect(&peer, &srv, tlshost_estab_handler, NULL, NULL,
+			  &t);
+	TEST_ERR(err);
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+	err = tcp_conn_local_get(peer, &paddr);
+	TEST_ERR(err);
+	(void)re_main_timeout(100);
+
+	/* a request to a name at the peer's address and port */
+	err = tlshost_send(&req, sip, "a.example", sa_port(&paddr), &t);
+	TEST_ERR(err);
+	err = re_main_timeout(2000);
+	TEST_ERR(err);
+
+	ASSERT_EQ(1, t.answered);
+	ASSERT_TRUE(t.resp_err != 0);
+
+out:
+	mem_deref(req);
+	if (sip) {
+		sip_close(sip, true);
+		mem_deref(sip);
+	}
+	mem_deref(peer);
+	mem_deref(tls);
+	mem_deref(dnsc);
+	mem_deref(dnssrv);
+
+	return err;
+}
+#endif
+
+
+#ifdef USE_TLS
 struct sip_transp_tls {
 	struct sip *sip;
 	struct tls *tls;
