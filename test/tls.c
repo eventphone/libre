@@ -750,6 +750,14 @@ int test_tls_sni_alt_name(void)
 		}
 	}
 
+#ifdef USE_WOLFSSL
+	/* wolfSSL refuses to accept on a server without a certificate and
+	 * key of its own before the SNI callback could pick one
+	 * (NO_PRIVATE_KEY), and srv_tls has none: only the lookup above
+	 * applies. */
+	goto out;
+#endif
+
 	/* handshake: the server presents the SAN-matched certificate */
 	err = tls_alloc(&cli_tls, TLS_METHOD_TLS, NULL, NULL);
 	TEST_ERR(err);
