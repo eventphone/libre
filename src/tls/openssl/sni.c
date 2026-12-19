@@ -58,6 +58,28 @@ static bool x509_match_common_name(X509 *x509, const char *sni)
 }
 
 
+/* Same length and octets. ASN1_STRING_cmp() also compares the types,
+ * and with wolfSSL the strings made from the SNI have none
+ * (ASN1_IA5STRING_new(), a2i_IPADDRESS()), so they never matched. */
+static bool asn1_data_eq(const ASN1_STRING *a, const ASN1_STRING *b)
+{
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+	const int len = ASN1_STRING_get_length(a);
+
+	if (len != ASN1_STRING_get_length(b))
+		return false;
+#else
+	const int len = ASN1_STRING_length(a);
+
+	if (len != ASN1_STRING_length(b))
+		return false;
+#endif
+
+	return len >= 0 && !memcmp(ASN1_STRING_get0_data(a),
+				   ASN1_STRING_get0_data(b), (size_t)len);
+}
+
+
 static bool x509_match_alt_name(X509 *x509, const char *sni)
 {
 	GENERAL_NAMES *gs = NULL;
@@ -86,13 +108,13 @@ static bool x509_match_alt_name(X509 *x509, const char *sni)
 		GENERAL_NAME *g = sk_GENERAL_NAME_value(gs, i);
 
 		if (g->type == GEN_DNS) {
-			if (!ASN1_STRING_cmp(astr, g->d.dNSName)) {
+			if (asn1_data_eq(astr, g->d.dNSName)) {
 				match = true;
 				break;
 			}
 		}
 		else if (g->type == GEN_IPADD && octet) {
-			if (!ASN1_OCTET_STRING_cmp(octet, g->d.iPAddress)) {
+			if (asn1_data_eq(octet, g->d.iPAddress)) {
 				match = true;
 				break;
 			}
