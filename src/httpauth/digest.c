@@ -1147,9 +1147,10 @@ int httpauth_digest_response_full(struct httpauth_digest_enc_resp **presp,
 		goto out;
 	}
 
-	/* charset supported by server */
+	/* charset offered by the server (its only defined value is
+	 * "UTF-8", RFC 7616 3.3) */
 	if (pl_isset(&chall->charset) && str_isset(charset) &&
-		pl_strstr(&chall->charset, charset) == 0) {
+		!pl_strcasecmp(&chall->charset, charset)) {
 		err = str_dup(&resp->charset, charset);
 		if (err)
 			goto out;

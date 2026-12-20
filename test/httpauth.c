@@ -723,6 +723,90 @@ int test_httpauth_digest_tokens(void)
 }
 
 
+/* The response names a charset only if the caller asks for one and the
+ * challenge offers it */
+int test_httpauth_digest_charset(void)
+{
+	static const struct {
+		const char *chall_charset;
+		const char *charset;
+		int err;
+		const char *resp_charset;
+	} testv[] = {
+		{"UTF-8", "UTF-8", 0, "UTF-8"},
+		{"utf-8", "UTF-8", 0, "UTF-8"},
+		{"UTF-8", "utf-8", 0, "utf-8"},
+		{NULL,    "UTF-8", 0, NULL},
+		{"ISO-8859-1", "UTF-8", 0, NULL},
+		{"UTF-8", NULL,    0, NULL},
+		{"UTF-8", "latin1", EPROTONOSUPPORT, NULL},
+	};
+	static const struct pl method = PL("GET");
+	struct httpauth_digest_enc_resp *resp = NULL;
+	struct mbuf *mb = NULL;
+	size_t i;
+	int err = 0;
+
+	for (i = 0; i < RE_ARRAY_SIZE(testv); i++) {
+		struct httpauth_digest_chall chall;
+		struct pl pl;
+		int e;
+
+		resp = NULL;
+		memset(&chall, 0, sizeof(chall));
+		pl_set_str(&chall.realm, "realm");
+		pl_set_str(&chall.nonce, "nonce");
+		pl_set_str(&chall.qop, "auth");
+		if (testv[i].chall_charset)
+			pl_set_str(&chall.charset, testv[i].chall_charset);
+
+		e = httpauth_digest_response_full(&resp, &chall, &method,
+			"/", "user", "pass", "auth", NULL, testv[i].charset,
+			false);
+		if (e == ENOMEM) {
+			err = ENOMEM;
+			goto out;
+		}
+		TEST_EQUALS(testv[i].err, e);
+		if (e)
+			continue;
+
+		mb = mbuf_alloc(256);
+		if (!mb) {
+			err = ENOMEM;
+			goto out;
+		}
+
+		err = mbuf_printf(mb, "%H", httpauth_digest_response_print,
+				  resp);
+		if (err)
+			goto out;
+
+		pl.p = (const char *)mb->buf;
+		pl.l = mb->end;
+
+		if (testv[i].resp_charset) {
+			TEST_STRCMP(testv[i].resp_charset,
+				str_len(testv[i].resp_charset), resp->charset,
+				str_len(resp->charset));
+			TEST_ASSERT(pl_strstr(&pl, "charset=") != NULL);
+		}
+		else {
+			TEST_ASSERT(!resp->charset);
+			TEST_ASSERT(pl_strstr(&pl, "charset=") == NULL);
+		}
+
+		mb = mem_deref(mb);
+		resp = mem_deref(resp);
+	}
+
+ out:
+	mem_deref(mb);
+	mem_deref(resp);
+	return err;
+}
+
+
 int test_httpauth_digest_verification(void)
 {
 	static const struct {
