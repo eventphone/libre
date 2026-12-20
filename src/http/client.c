@@ -777,7 +777,15 @@ out:
 		else
 			hu->af = AF_UNSPEC;
 
-		hu->port = (uint16_t)pl_u32(&port);
+		if (pl_isset(&port)) {
+			uint16_t p;
+
+			/* port 0 and above 65535 are no ports */
+			if (pl_port(&port, &p) || !p)
+				return EINVAL;
+
+			hu->port = p;
+		}
 	}
 
 	return err;

@@ -1566,6 +1566,63 @@ int test_http_client_chunk_size(void)
 }
 
 
+int test_http_client_port(void)
+{
+	static const char *const bad[] = {
+		"http://127.0.0.1:65616/",
+		"http://127.0.0.1:65536/",
+		"http://127.0.0.1:0/",
+		"http://127.0.0.1:99999999999/",
+		"http://[::1]:70000/"
+	};
+	struct http_cli *cli = NULL;
+	struct http_req *req = NULL;
+	struct dnsc *dnsc = NULL;
+	struct dns_server *dns_srv = NULL;
+	size_t i;
+	int err;
+
+	err = dns_server_alloc(&dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&cli, dnsc);
+	TEST_ERR(err);
+
+	for (i = 0; i < RE_ARRAY_SIZE(bad); i++) {
+		err = http_request(&req, cli, "GET", bad[i], NULL, NULL,
+				   NULL, NULL, "\r\n");
+		if (err == ENOMEM)
+			goto out;
+		TEST_EQUALS(EINVAL, err);
+		TEST_ASSERT(!req);
+	}
+
+	/* A normal port, 1 and 65535, is accepted */
+	err = http_request(&req, cli, "GET", "http://127.0.0.1:8080/", NULL,
+			   NULL, NULL, NULL, "\r\n");
+	TEST_ERR(err);
+	req = mem_deref(req);
+	err = http_request(&req, cli, "GET", "http://127.0.0.1:65535/", NULL,
+			   NULL, NULL, NULL, "\r\n");
+	TEST_ERR(err);
+	req = mem_deref(req);
+	err = http_request(&req, cli, "GET", "http://127.0.0.1:1/", NULL,
+			   NULL, NULL, NULL, "\r\n");
+	TEST_ERR(err);
+
+ out:
+	mem_deref(req);
+	mem_deref(cli);
+	mem_deref(dnsc);
+	mem_deref(dns_srv);
+
+	return err;
+}
+
+
 int test_http_uri_decode(void)
 {
 	static const struct {
