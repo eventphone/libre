@@ -301,6 +301,7 @@ static int send_req(struct http_reqconn *conn, const struct pl *auth)
 	struct pl ct = PL_INIT;
 	struct pl cl = PL_INIT;
 	struct pl custh = PL_INIT;
+	const char *tlshn = NULL;
 #if (DEBUG_LEVEL >= 7)
 	struct pl dbg;
 #endif
@@ -350,25 +351,30 @@ static int send_req(struct http_reqconn *conn, const struct pl *auth)
 	if (conn->custhdr)
 		pl_set_mbuf(&custh, conn->custhdr);
 
-	err = http_request_addr(&conn->req, conn->client,
-				conn->met, conn->uri,
-				sa_isset(&conn->peer, SA_ADDR) ?
-					 &conn->peer : NULL,
-				resp_handler,
-				conn->datah ? data_handler : NULL,
-				(conn->bodyh || conn->body) ?
-					req_body_handler : NULL,
-				conn,
-				"%r%s"
-				"User-Agent: re " RE_VERSION "\r\n"
-				"%r"
-				"%r"
-				"%r"
-				"\r\n",
-				auth, auth ? "\r\n" : "",
-				&ct,
-				&custh,
-				&cl);
+#ifdef USE_TLS
+	tlshn = conn->tlshn;
+#endif
+
+	err = http_request_addr_tls(&conn->req, conn->client,
+				    conn->met, conn->uri,
+				    sa_isset(&conn->peer, SA_ADDR) ?
+					    &conn->peer : NULL,
+				    tlshn,
+				    resp_handler,
+				    conn->datah ? data_handler : NULL,
+				    (conn->bodyh || conn->body) ?
+					    req_body_handler : NULL,
+				    conn,
+				    "%r%s"
+				    "User-Agent: re " RE_VERSION "\r\n"
+				    "%r"
+				    "%r"
+				    "%r"
+				    "\r\n",
+				    auth, auth ? "\r\n" : "",
+				    &ct,
+				    &custh,
+				    &cl);
 
 	mem_deref(clbuf);
 	mem_deref(ctbuf);
@@ -605,6 +611,17 @@ int http_reqconn_clr_header(struct http_reqconn *conn)
 
 
 #ifdef USE_TLS
+/**
+ * Set the TLS host name to verify for the requests of this connection
+ *
+ * The name applies to the requests of this reqconn only, not to the
+ * whole HTTP client, and is dropped on a redirect to another origin.
+ *
+ * @param conn     HTTP request connection
+ * @param hostname TLS host name (NULL or empty to clear)
+ *
+ * @return 0 if success, otherwise errorcode
+ */
 int http_reqconn_set_tls_hostname(struct http_reqconn *conn,
 		const struct pl *hostname)
 {
@@ -651,10 +668,6 @@ int http_reqconn_send(struct http_reqconn *conn, const struct pl *uri)
 {
 	int err;
 	struct http_uri hu;
-	char *host = NULL;
-#ifdef USE_TLS
-	struct pl tlshn;
-#endif
 
 	if (!conn || !pl_isset(uri))
 		return EINVAL;
@@ -667,24 +680,9 @@ int http_reqconn_send(struct http_reqconn *conn, const struct pl *uri)
 	conn->path = mem_deref(conn->path);
 	err |= pl_strdup(&conn->uri, uri);
 	err |= pl_strdup(&conn->path, &hu.path);
-	err |= pl_strdup(&host, &hu.host);
 	if (err)
 		return err;
 
-#ifdef USE_TLS
-	if (conn->tlshn) {
-		pl_set_str(&tlshn, conn->tlshn);
-		err = http_client_set_tls_hostname(conn->client, &tlshn);
-	}
-
-	if (err) {
-		DEBUG_WARNING("Could not set TLS hostname.\n");
-		mem_deref(host);
-		return err;
-	}
-#endif
-
-	mem_deref(host);
 	if (conn->custhdr)
 		mbuf_set_pos(conn->custhdr, 0);
 

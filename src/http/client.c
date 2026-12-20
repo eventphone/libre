@@ -68,6 +68,7 @@ struct http_req {
 	struct mbuf *mbreq;
 	struct mbuf *mb;
 	char *host;
+	char *tlshn;
 	http_resp_h *resph;
 	http_data_h *datah;
 	http_conn_h *connh;
@@ -141,6 +142,7 @@ static void req_destructor(void *arg)
 	mem_deref(req->mbreq);
 	mem_deref(req->mb);
 	mem_deref(req->host);
+	mem_deref(req->tlshn);
 }
 
 
@@ -564,6 +566,22 @@ static void close_handler(int err, void *arg)
 }
 
 
+#ifdef USE_TLS
+/* The name a TLS connection for the request verifies: the request's own,
+ * else the client's, else the URI host */
+static const char *req_tls_name(const struct http_req *req)
+{
+	if (req->tlshn)
+		return req->tlshn;
+
+	if (req->cli->tlshn)
+		return req->cli->tlshn;
+
+	return req->host;
+}
+#endif
+
+
 static bool conn_cmp(struct le *le, void *arg)
 {
 	const struct conn *conn = le->data;
@@ -643,12 +661,7 @@ static int conn_connect(struct http_req *req)
 		if (err)
 			goto out;
 
-		if (req->cli->tlshn)
-			err  = tls_set_verify_server(conn->sc,
-					req->cli->tlshn);
-		else
-			err  = tls_set_verify_server(conn->sc, req->host);
-
+		err = tls_set_verify_server(conn->sc, req_tls_name(req));
 		if (err)
 			goto out;
 	}
@@ -904,7 +917,7 @@ int http_uri_encode(struct re_printf *pf, const struct http_uri *hu)
 
 static int http_request_addr_v(struct http_req **reqp, struct http_cli *cli,
 			       const char *met, const char *uri,
-			       const struct sa *addr,
+			       const struct sa *addr, const char *tlshn,
 			       http_resp_h *resph, http_data_h *datah,
 			       http_bodyh *bodyh, void *arg,
 			       const char *fmt, va_list ap)
@@ -962,6 +975,12 @@ static int http_request_addr_v(struct http_req **reqp, struct http_cli *cli,
 	err = pl_strdup(&req->host, &http_uri.host);
 	if (err)
 		goto out;
+
+	if (str_isset(tlshn)) {
+		err = str_dup(&req->tlshn, tlshn);
+		if (err)
+			goto out;
+	}
 
 	req->mbreq = mbuf_alloc(1024);
 	if (!req->mbreq) {
@@ -1071,7 +1090,7 @@ int http_request(struct http_req **reqp, struct http_cli *cli, const char *met,
 	int err;
 
 	va_start(ap, fmt);
-	err = http_request_addr_v(reqp, cli, met, uri, NULL,
+	err = http_request_addr_v(reqp, cli, met, uri, NULL, NULL,
 				  resph, datah, bodyh, arg, fmt, ap);
 	va_end(ap);
 
@@ -1108,7 +1127,27 @@ int http_request_addr(struct http_req **reqp, struct http_cli *cli,
 	int err;
 
 	va_start(ap, fmt);
-	err = http_request_addr_v(reqp, cli, met, uri, addr,
+	err = http_request_addr_v(reqp, cli, met, uri, addr, NULL,
+				  resph, datah, bodyh, arg, fmt, ap);
+	va_end(ap);
+
+	return err;
+}
+
+
+/* Like http_request_addr(), and a TLS connection for the request verifies
+ * tlshn (if set) instead of the client's TLS name or the URI host */
+int http_request_addr_tls(struct http_req **reqp, struct http_cli *cli,
+			  const char *met, const char *uri,
+			  const struct sa *addr, const char *tlshn,
+			  http_resp_h *resph, http_data_h *datah,
+			  http_bodyh *bodyh, void *arg, const char *fmt, ...)
+{
+	va_list ap;
+	int err;
+
+	va_start(ap, fmt);
+	err = http_request_addr_v(reqp, cli, met, uri, addr, tlshn,
 				  resph, datah, bodyh, arg, fmt, ap);
 	va_end(ap);
 

@@ -2074,3 +2074,165 @@ int test_http_client_stream_timeout(void)
 				   "0123456789", pieces, RE_ARRAY_SIZE(pieces),
 				   100, 500, true, 3000, 0, 200, 90);
 }
+
+
+#ifdef USE_TLS
+/* HTTPS server and client on 127.0.0.1 for the TLS name tests. The server
+ * notes the client address of each request, which tells the connections
+ * apart. Use tlsname_alloc(), tlsname_get() and tlsname_free(). */
+struct tlsname_test {
+	struct http_sock *sock;
+	struct http_cli *cli;
+	struct dnsc *dnsc;
+	struct dns_server *dns_srv;
+	struct sa srv;
+	struct sa peer;
+	unsigned n_req;
+	uint16_t scode;
+	int err;
+};
+
+
+static void tlsname_req_handler(struct http_conn *conn,
+				const struct http_msg *msg, void *arg)
+{
+	struct tlsname_test *t = arg;
+	(void)msg;
+
+	t->peer = *http_conn_peer(conn);
+	++t->n_req;
+	http_reply(conn, 200, "OK", "Content-Length: 0\r\n\r\n");
+}
+
+
+static void tlsname_resp_handler(int err, const struct http_msg *msg,
+				 void *arg)
+{
+	struct tlsname_test *t = arg;
+
+	t->err = err;
+	t->scode = msg ? msg->scode : 0;
+	re_cancel();
+}
+
+
+static void tlsname_free(struct tlsname_test *t)
+{
+	mem_deref(t->cli);
+	mem_deref(t->dnsc);
+	mem_deref(t->sock);
+	mem_deref(t->dns_srv);
+}
+
+
+/* Server with the certificate and key in `cert`, which the client trusts */
+static int tlsname_alloc(struct tlsname_test *t, const char *cert)
+{
+	char path[256];
+	int err;
+
+	memset(t, 0, sizeof(*t));
+
+	re_snprintf(path, sizeof(path), "%s/%s", test_datapath(), cert);
+
+	err = sa_set_str(&t->srv, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	/* no records: every request names its address or an IP */
+	err = dns_server_alloc(&t->dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = https_listen(&t->sock, &t->srv, path, tlsname_req_handler, t);
+	TEST_ERR(err);
+
+	err = tcp_sock_local_get(http_sock_tcp(t->sock), &t->srv);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&t->dnsc, NULL, &t->dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&t->cli, t->dnsc);
+	TEST_ERR(err);
+
+	err = http_client_add_ca(t->cli, path);
+	TEST_ERR(err);
+
+ out:
+	return err;
+}
+
+
+/* GET https://`host`/ at the server's address and wait for the answer */
+static int tlsname_get(struct tlsname_test *t, const char *host)
+{
+	struct http_req *req = NULL;
+	char url[128];
+	int err;
+
+	re_snprintf(url, sizeof(url), "https://%s/", host);
+
+	t->err = 0;
+	t->scode = 0;
+	err = http_request_addr(&req, t->cli, "GET", url, &t->srv,
+				tlsname_resp_handler, NULL, NULL, t, "\r\n");
+	if (err)
+		return err;
+
+	err = re_main_timeout(1800);
+	mem_deref(req);
+
+	return err;
+}
+
+
+/* A reqconn's TLS name applies to its own request only: a later request
+ * on the same client verifies its own URI host */
+int test_https_client_tls_name(void)
+{
+	struct tlsname_test t;
+	struct http_reqconn *conn = NULL;
+	char url[64];
+	struct pl pl;
+	int err;
+
+	/* names retest.server.org and 127.0.0.1 */
+	err = tlsname_alloc(&t, "sni/server-verifyhost.pem");
+	if (err)
+		goto out;
+
+	re_snprintf(url, sizeof(url), "https://127.0.0.1:%u/",
+		    sa_port(&t.srv));
+
+	err = http_reqconn_alloc(&conn, t.cli, tlsname_resp_handler, NULL,
+				 &t);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "wrong.retest.org");
+	err = http_reqconn_set_tls_hostname(conn, &pl);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, url);
+	err = http_reqconn_send(conn, &pl);
+	TEST_ERR(err);
+
+	err = re_main_timeout(1800);
+	TEST_ERR(err);
+
+	/* the certificate doesn't carry the reqconn's name */
+	TEST_ASSERT(t.err != 0);
+	TEST_EQUALS(0, t.n_req);
+
+	err = tlsname_get(&t, "127.0.0.1");
+	TEST_ERR(err);
+	err = t.err;
+	TEST_ERR(err);
+	TEST_EQUALS(200, t.scode);
+	TEST_EQUALS(1, t.n_req);
+
+ out:
+	mem_deref(conn);
+	tlsname_free(&t);
+
+	return err;
+}
+#endif

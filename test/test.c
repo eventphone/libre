@@ -134,6 +134,7 @@ static const struct test tests[] = {
 	TEST(test_http_uri_encode),
 #ifdef USE_TLS
 	TEST(test_https_request_addr),
+	TEST(test_https_client_tls_name),
 #endif
 #ifdef USE_TLS
 	TEST(test_https_loop),
