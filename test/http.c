@@ -1719,6 +1719,183 @@ int test_http_client_port(void)
 }
 
 
+/* Request line and header injection: every bad input is refused with
+ * EINVAL before a connection is made. The server must see no connection. */
+int test_http_client_ctrl_octets(void)
+{
+	static const char *const bad_uri[] = {
+		"/a b", "/a\r\nX: y", "/a\nb", "/a\rb", "/a\tb", "/a\x7f",
+		"/a\x01", "/a "
+	};
+	static const char *const bad_met[] = {
+		"", "GE T", "GET\r\nX: y", "GET\n", "G@T", "GET/", "GE\tT",
+		"GET:"
+	};
+	static const char *const bad_hdr[] = {
+		"X-A: b\r\nX-B: c", "X-A: b\nX-B: c", "X-A: b\rc",
+		"X-A\r\n: b", "no colon", ": value", "X A: b"
+	};
+	static const char *const bad_val[] = {
+		"a\r\nX-B: c", "a\nb", "a\rb"
+	};
+	struct canned_srv *cs = NULL;
+	struct http_reqconn *conn = NULL;
+	struct http_cli *cli = NULL;
+	struct http_req *req = NULL;
+	struct dnsc *dnsc = NULL;
+	struct dns_server *dns_srv = NULL;
+	struct canned_test ct;
+	struct sa srv;
+	char base[64];
+	char uri[128];
+	struct pl pl;
+	size_t i;
+	int err;
+
+	memset(&ct, 0, sizeof(ct));
+
+	err = dns_server_alloc(&dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = canned_srv_alloc(&cs, "HTTP/1.1 204 No Content\r\n\r\n");
+	TEST_ERR(err);
+
+	err = canned_srv_addr(&srv, cs);
+	TEST_ERR(err);
+
+	re_snprintf(base, sizeof(base), "http://127.0.0.1:%u",
+		    sa_port(&srv));
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&cli, dnsc);
+	TEST_ERR(err);
+
+	/* http_request(): URI */
+	for (i = 0; i < RE_ARRAY_SIZE(bad_uri); i++) {
+		re_snprintf(uri, sizeof(uri), "%s%s", base, bad_uri[i]);
+		err = http_request(&req, cli, "GET", uri, canned_resp_handler,
+				   NULL, NULL, &ct, "\r\n");
+		if (err == ENOMEM)
+			goto out;
+		TEST_EQUALS(EINVAL, err);
+		TEST_ASSERT(!req);
+	}
+
+	/* http_request(): method */
+	re_snprintf(uri, sizeof(uri), "%s/", base);
+	for (i = 0; i < RE_ARRAY_SIZE(bad_met); i++) {
+		err = http_request(&req, cli, bad_met[i], uri,
+				   canned_resp_handler, NULL, NULL, &ct,
+				   "\r\n");
+		if (err == ENOMEM)
+			goto out;
+		TEST_EQUALS(EINVAL, err);
+		TEST_ASSERT(!req);
+	}
+
+	err = http_reqconn_alloc(&conn, cli, canned_resp_handler, NULL, &ct);
+	if (err)
+		goto out;
+
+	/* http_reqconn_send(): URI, with a NUL inside */
+	pl.p = "http://127.0.0.1:1/a\0b";
+	pl.l = 22;
+	err = http_reqconn_send(conn, &pl);
+	TEST_EQUALS(EINVAL, err);
+	re_snprintf(uri, sizeof(uri), "%s/a\r\nX: y", base);
+	pl_set_str(&pl, uri);
+	err = http_reqconn_send(conn, &pl);
+	TEST_EQUALS(EINVAL, err);
+
+	/* http_reqconn_set_method() */
+	for (i = 0; i < RE_ARRAY_SIZE(bad_met); i++) {
+		pl_set_str(&pl, bad_met[i]);
+		err = http_reqconn_set_method(conn, &pl);
+		if (err == ENOMEM)
+			goto out;
+		TEST_EQUALS(EINVAL, err);
+	}
+
+	/* http_reqconn_add_header(): CR, LF, NUL, bad names */
+	for (i = 0; i < RE_ARRAY_SIZE(bad_hdr); i++) {
+		pl_set_str(&pl, bad_hdr[i]);
+		err = http_reqconn_add_header(conn, &pl);
+		if (err == ENOMEM)
+			goto out;
+		TEST_EQUALS(EINVAL, err);
+	}
+	pl.p = "X-A: b\0c";
+	pl.l = 8;
+	err = http_reqconn_add_header(conn, &pl);
+	TEST_EQUALS(EINVAL, err);
+
+	/* user name, password, tokens, content type */
+	for (i = 0; i < RE_ARRAY_SIZE(bad_val); i++) {
+		struct pl ok;
+
+		pl_set_str(&pl, bad_val[i]);
+		pl_set_str(&ok, "ok");
+		err = http_reqconn_set_auth(conn, &pl, &ok);
+		TEST_EQUALS(EINVAL, err);
+		err = http_reqconn_set_auth(conn, &ok, &pl);
+		TEST_EQUALS(EINVAL, err);
+		err = http_reqconn_set_bearer(conn, &pl);
+		TEST_EQUALS(EINVAL, err);
+		err = http_reqconn_set_authtoken(conn, &pl);
+		TEST_EQUALS(EINVAL, err);
+		err = http_reqconn_set_tokentype(conn, &pl);
+		TEST_EQUALS(EINVAL, err);
+		err = http_reqconn_set_ctype(conn, &pl);
+		TEST_EQUALS(EINVAL, err);
+	}
+	pl.p = "a\0b";
+	pl.l = 3;
+	err = http_reqconn_set_auth(conn, &pl, NULL);
+	TEST_EQUALS(EINVAL, err);
+	err = http_reqconn_set_auth(conn, NULL, &pl);
+	TEST_EQUALS(EINVAL, err);
+	err = http_reqconn_set_authtoken(conn, &pl);
+	TEST_EQUALS(EINVAL, err);
+
+	/* nothing was sent */
+	err = re_main_timeout(150);
+	TEST_EQUALS(ETIMEDOUT, err);
+	TEST_EQUALS(0, cs->n_conn);
+	TEST_EQUALS(0, ct.n_response);
+
+	/* a clean request still goes out */
+	pl_set_str(&pl, "X-Ok: 1");
+	err = http_reqconn_add_header(conn, &pl);
+	TEST_ERR(err);
+	re_snprintf(uri, sizeof(uri), "%s/", base);
+	pl_set_str(&pl, uri);
+	err = http_reqconn_send(conn, &pl);
+	TEST_ERR(err);
+	err = re_main_timeout(900);
+	TEST_ERR(err);
+	TEST_EQUALS(1, cs->n_conn);
+	TEST_EQUALS(1, ct.n_response);
+	if (ct.err == ENOMEM || cs->oom) {
+		err = ENOMEM;
+		goto out;
+	}
+	TEST_EQUALS(0, ct.err);
+	TEST_EQUALS(204, ct.scode);
+
+ out:
+	mem_deref(conn);
+	mem_deref(req);
+	mem_deref(cli);
+	mem_deref(dnsc);
+	mem_deref(cs);
+	mem_deref(dns_srv);
+
+	return err;
+}
+
+
 int test_http_uri_decode(void)
 {
 	static const struct {

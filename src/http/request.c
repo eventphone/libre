@@ -459,6 +459,9 @@ int http_reqconn_set_auth(struct http_reqconn *conn, const struct pl *user,
 	if (!conn)
 		return EINVAL;
 
+	if (!http_str_clean(user) || !http_str_clean(pass))
+		return EINVAL;
+
 	conn->user = mem_deref(conn->user);
 	conn->pass = mem_deref(conn->pass);
 	if (pl_isset(user))
@@ -473,6 +476,12 @@ int http_reqconn_set_auth(struct http_reqconn *conn, const struct pl *user,
 
 int http_reqconn_set_bearer(struct http_reqconn *conn, const struct pl *bearer)
 {
+	if (!conn)
+		return EINVAL;
+
+	if (!http_str_clean(bearer))
+		return EINVAL;
+
 	conn->tokentype = mem_deref(conn->tokentype);
 	return http_reqconn_set_authtoken(conn, bearer);
 }
@@ -482,6 +491,9 @@ int http_reqconn_set_authtoken(struct http_reqconn *conn,
 	const struct pl *token)
 {
 	if (!conn)
+		return EINVAL;
+
+	if (!http_str_clean(token))
 		return EINVAL;
 
 	conn->token = mem_deref(conn->token);
@@ -498,6 +510,9 @@ int http_reqconn_set_tokentype(struct http_reqconn *conn,
 	if (!conn)
 		return EINVAL;
 
+	if (!http_str_clean(tokentype))
+		return EINVAL;
+
 	conn->tokentype = mem_deref(conn->tokentype);
 	if (!pl_isset(tokentype))
 		return 0;
@@ -509,6 +524,9 @@ int http_reqconn_set_tokentype(struct http_reqconn *conn,
 int http_reqconn_set_method(struct http_reqconn *conn, const struct pl *met)
 {
 	if (!conn)
+		return EINVAL;
+
+	if (!met || !http_is_token(met->p, met->l))
 		return EINVAL;
 
 	conn->met = mem_deref(conn->met);
@@ -538,6 +556,9 @@ int http_reqconn_set_ctype(struct http_reqconn *conn, const struct pl *ctype)
 	if (!conn)
 		return EINVAL;
 
+	if (!http_str_clean(ctype))
+		return EINVAL;
+
 	conn->ctype = mem_deref(conn->ctype);
 	if (!pl_isset(ctype))
 		return 0;
@@ -554,6 +575,9 @@ int http_reqconn_add_header(struct http_reqconn *conn, const struct pl *header)
 
 	if (!pl_isset(header))
 		return 0;
+
+	if (!http_hdr_valid(header))
+		return EINVAL;
 
 	if (!conn->custhdr)
 		conn->custhdr = mbuf_alloc(8);

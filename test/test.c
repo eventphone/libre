@@ -123,6 +123,7 @@ static const struct test tests[] = {
 	TEST(test_http_client_nobody),
 	TEST(test_http_client_chunk_size),
 	TEST(test_http_client_port),
+	TEST(test_http_client_ctrl_octets),
 	TEST(test_http_client_stream_timeout),
 	TEST(test_http_conn),
 	TEST(test_http_conn_large_body),

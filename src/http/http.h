@@ -16,3 +16,8 @@ struct http_chunk {
 
 
 int http_chunk_decode(struct http_chunk *chunk, struct mbuf *mb, size_t *size);
+
+
+bool http_is_token(const char *str, size_t len);
+bool http_hdr_valid(const struct pl *hdr);
+bool http_str_clean(const struct pl *pl);

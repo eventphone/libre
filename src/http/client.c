@@ -744,14 +744,81 @@ static void query_handler(int err, const struct dnshdr *hdr, struct list *ansl,
 }
 
 
+/* RFC 9110 token: one or more tchar */
+bool http_is_token(const char *str, size_t len)
+{
+	size_t i;
+
+	if (!str || !len)
+		return false;
+
+	for (i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)str[i];
+
+		if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+		    (c >= 'A' && c <= 'Z') ||
+		    (c && strchr("!#$%&'*+-.^_`|~", c)))
+			continue;
+
+		return false;
+	}
+
+	return true;
+}
+
+
+/* A value that may go into a header: no CR, LF or NUL */
+bool http_str_clean(const struct pl *pl)
+{
+	size_t i;
+
+	if (!pl || !pl->p)
+		return true;
+
+	for (i = 0; i < pl->l; i++) {
+		if (!pl->p[i] || pl->p[i] == '\r' || pl->p[i] == '\n')
+			return false;
+	}
+
+	return true;
+}
+
+
+/* A header line without CR, LF or NUL: a token name, a colon, a value */
+bool http_hdr_valid(const struct pl *hdr)
+{
+	size_t i;
+
+	if (!hdr || !hdr->p || !http_str_clean(hdr))
+		return false;
+
+	for (i = 0; i < hdr->l && hdr->p[i] != ':'; i++)
+		;
+
+	if (i >= hdr->l)
+		return false;
+
+	return http_is_token(hdr->p, i);
+}
+
+
 int http_uri_decode(struct http_uri *hu, const struct pl *uri)
 {
 	struct pl hostport = PL_INIT;
 	struct pl port = PL_INIT;
+	size_t i;
 	int err;
 
 	if (!hu || !uri)
 		return EINVAL;
+
+	/* no control octets, blanks or DEL: they would split the request */
+	for (i = 0; i < uri->l; i++) {
+		unsigned char c = (unsigned char)uri->p[i];
+
+		if (c < 0x21 || c == 0x7f)
+			return EINVAL;
+	}
 
 	memset(hu, 0, sizeof(*hu));
 
@@ -852,6 +919,9 @@ static int http_request_addr_v(struct http_req **reqp, struct http_cli *cli,
 	int err;
 
 	if (!cli || !met || !uri)
+		return EINVAL;
+
+	if (!http_is_token(met, strlen(met)))
 		return EINVAL;
 
 	pl_set_str(&pl, uri);
