@@ -291,6 +291,10 @@ static int req_recv(struct http_req *req, struct mbuf *mb, bool *last)
 
 		if (req->rx_len == 0)
 			*last = true;
+		else if (req->datah)
+			tmr_start(&req->conn->tmr,
+				  req->cli->conf.recv_timeout,
+				  timeout_handler, req->conn);
 
 		return 0;
 	}

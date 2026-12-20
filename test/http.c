@@ -1276,8 +1276,14 @@ struct canned_srv {
 	struct tcp_sock *ts;
 	struct tcp_conn *tc;
 	struct mbuf *mb;
+	struct tmr tmr;
+	const char *const *pieces;  /* more pieces, one per `gap` ms */
+	size_t npieces;
+	size_t ipiece;
+	uint64_t gap;
 	unsigned n_conn;
 	bool sent;
+	bool oom;  /* a send failed, the response is incomplete */
 };
 
 
@@ -1285,16 +1291,56 @@ static void canned_srv_destructor(void *arg)
 {
 	struct canned_srv *cs = arg;
 
+	tmr_cancel(&cs->tmr);
 	mem_deref(cs->tc);
 	mem_deref(cs->ts);
 	mem_deref(cs->mb);
 }
 
 
+static void canned_srv_send(struct canned_srv *cs, const uint8_t *p,
+			    size_t len)
+{
+	struct mbuf *mbs;
+
+	mbs = mbuf_alloc(len);
+	if (!mbs) {
+		cs->oom = true;
+		return;
+	}
+
+	if (mbuf_write_mem(mbs, p, len)) {
+		cs->oom = true;
+	}
+	else {
+		mbs->pos = 0;
+		if (tcp_send(cs->tc, mbs))
+			cs->oom = true;
+	}
+
+	mem_deref(mbs);
+}
+
+
+static void canned_srv_piece_handler(void *arg)
+{
+	struct canned_srv *cs = arg;
+	const char *piece;
+
+	if (!cs->tc || cs->ipiece >= cs->npieces)
+		return;
+
+	piece = cs->pieces[cs->ipiece++];
+	canned_srv_send(cs, (const uint8_t *)piece, strlen(piece));
+
+	if (cs->ipiece < cs->npieces)
+		tmr_start(&cs->tmr, cs->gap, canned_srv_piece_handler, cs);
+}
+
+
 static void canned_srv_recv_handler(struct mbuf *mb, void *arg)
 {
 	struct canned_srv *cs = arg;
-	struct mbuf *mbs;
 	(void)mb;
 
 	if (cs->sent)
@@ -1302,16 +1348,10 @@ static void canned_srv_recv_handler(struct mbuf *mb, void *arg)
 
 	cs->sent = true;
 
-	mbs = mbuf_alloc(mbuf_get_left(cs->mb));
-	if (!mbs)
-		return;
+	canned_srv_send(cs, mbuf_buf(cs->mb), mbuf_get_left(cs->mb));
 
-	if (!mbuf_write_mem(mbs, mbuf_buf(cs->mb), mbuf_get_left(cs->mb))) {
-		mbs->pos = 0;
-		tcp_send(cs->tc, mbs);
-	}
-
-	mem_deref(mbs);
+	if (cs->npieces)
+		tmr_start(&cs->tmr, cs->gap, canned_srv_piece_handler, cs);
 }
 
 
@@ -1332,6 +1372,8 @@ static void canned_srv_conn_handler(const struct sa *peer, void *arg)
 	++cs->n_conn;
 	cs->tc = mem_deref(cs->tc);
 	cs->sent = false;
+	cs->ipiece = 0;
+	tmr_cancel(&cs->tmr);
 	tcp_accept(&cs->tc, cs->ts, NULL, canned_srv_recv_handler,
 		   canned_srv_close_handler, cs);
 }
@@ -1346,6 +1388,8 @@ static int canned_srv_alloc(struct canned_srv **csp, const char *data)
 	cs = mem_zalloc(sizeof(*cs), canned_srv_destructor);
 	if (!cs)
 		return ENOMEM;
+
+	tmr_init(&cs->tmr);
 
 	cs->mb = mbuf_alloc(strlen(data));
 	if (!cs->mb) {
@@ -1372,6 +1416,18 @@ static int canned_srv_alloc(struct canned_srv **csp, const char *data)
 }
 
 
+/* After the canned bytes, send the `n` strings of `pieces` one by one,
+ * `gap` ms apart (the array must outlive the server) */
+static void canned_srv_set_pieces(struct canned_srv *cs,
+				  const char *const *pieces, size_t n,
+				  uint64_t gap)
+{
+	cs->pieces = pieces;
+	cs->npieces = n;
+	cs->gap = gap;
+}
+
+
 static int canned_srv_addr(struct sa *addr, const struct canned_srv *cs)
 {
 	return tcp_sock_local_get(cs->ts, addr);
@@ -1380,6 +1436,7 @@ static int canned_srv_addr(struct sa *addr, const struct canned_srv *cs)
 
 struct canned_test {
 	size_t blen;
+	size_t nstreamed;
 	unsigned n_response;
 	uint16_t scode;
 	int err;
@@ -1402,10 +1459,31 @@ static void canned_resp_handler(int err, const struct http_msg *msg,
 }
 
 
-/* Request `met` against a canned response and check how it ends */
-static int test_http_canned(const char *met, const char *data,
-			    int exp_err, uint16_t exp_scode, size_t exp_blen)
+static int canned_data_handler(const uint8_t *buf, size_t size,
+				const struct http_msg *msg, void *arg)
 {
+	struct canned_test *ct = arg;
+	(void)buf;
+	(void)msg;
+
+	ct->nstreamed += size;
+
+	return 0;
+}
+
+
+/* Request `met` against a canned response and check how it ends. With
+ * `pieces`, the response goes on with them, `gap` ms apart; with
+ * `recv_timeout` the client's receive timeout is set; with `stream` the
+ * body goes to a data handler (then `exp_blen` counts what it got). */
+static int test_http_canned_ex(const char *met, const char *data,
+			       const char *const *pieces, size_t npieces,
+			       uint64_t gap, uint32_t recv_timeout,
+			       bool stream, uint64_t main_timeout,
+			       int exp_err, uint16_t exp_scode,
+			       size_t exp_blen)
+{
+	struct http_conf conf = {30000, 60000, 900000};
 	struct canned_srv *cs = NULL;
 	struct http_cli *cli = NULL;
 	struct http_req *req = NULL;
@@ -1423,6 +1501,8 @@ static int test_http_canned(const char *met, const char *data,
 	err = canned_srv_alloc(&cs, data);
 	TEST_ERR(err);
 
+	canned_srv_set_pieces(cs, pieces, npieces, gap);
+
 	err = canned_srv_addr(&srv, cs);
 	TEST_ERR(err);
 
@@ -1432,18 +1512,25 @@ static int test_http_canned(const char *met, const char *data,
 	err = http_client_alloc(&cli, dnsc);
 	TEST_ERR(err);
 
+	if (recv_timeout) {
+		conf.recv_timeout = recv_timeout;
+		err = http_client_set_config(cli, &conf);
+		TEST_ERR(err);
+	}
+
 	err = http_request_addr(&req, cli, met, "http://127.0.0.1:1/x", &srv,
-				canned_resp_handler, NULL, NULL, &ct,
-				"\r\n");
+				canned_resp_handler,
+				stream ? canned_data_handler : NULL, NULL,
+				&ct, "\r\n");
 	TEST_ERR(err);
 
-	err = re_main_timeout(900);
+	err = re_main_timeout(main_timeout);
 	TEST_ERR(err);
 
 	TEST_EQUALS(1, ct.n_response);
 
 	/* out of memory inside the client ends the request with ENOMEM */
-	if (ct.err == ENOMEM) {
+	if (ct.err == ENOMEM || cs->oom) {
 		err = ENOMEM;
 		goto out;
 	}
@@ -1451,7 +1538,7 @@ static int test_http_canned(const char *met, const char *data,
 	TEST_EQUALS(exp_err, ct.err);
 	if (!exp_err) {
 		TEST_EQUALS(exp_scode, ct.scode);
-		TEST_EQUALS(exp_blen, ct.blen);
+		TEST_EQUALS(exp_blen, stream ? ct.nstreamed : ct.blen);
 	}
 
  out:
@@ -1462,6 +1549,15 @@ static int test_http_canned(const char *met, const char *data,
 	mem_deref(dns_srv);
 
 	return err;
+}
+
+
+/* Request `met` against a canned response and check how it ends */
+static int test_http_canned(const char *met, const char *data,
+			    int exp_err, uint16_t exp_scode, size_t exp_blen)
+{
+	return test_http_canned_ex(met, data, NULL, 0, 0, 0, false, 900,
+				   exp_err, exp_scode, exp_blen);
 }
 
 
@@ -1773,4 +1869,31 @@ int test_http_uri_encode(void)
 out:
 	mbuf_reset(&mb);
 	return err;
+}
+
+
+/* A streamed body without chunked encoding has an idle receive timeout */
+int test_http_client_stream_timeout(void)
+{
+	static const char *const pieces[] = {
+		"0123456789", "0123456789", "0123456789", "0123456789",
+		"0123456789", "0123456789", "0123456789", "0123456789"
+	};
+	int err;
+
+	/* The server stalls in the middle of the body */
+	err = test_http_canned_ex("GET",
+				  "HTTP/1.1 200 OK\r\n"
+				  "Content-Length: 1000\r\n\r\n"
+				  "0123456789", NULL, 0, 0, 500, true, 2500,
+				  ETIMEDOUT, 0, 0);
+	if (err)
+		return err;
+
+	/* Every gap is shorter than the timeout, the total is longer */
+	return test_http_canned_ex("GET",
+				   "HTTP/1.1 200 OK\r\n"
+				   "Content-Length: 90\r\n\r\n"
+				   "0123456789", pieces, RE_ARRAY_SIZE(pieces),
+				   100, 500, true, 3000, 0, 200, 90);
 }
