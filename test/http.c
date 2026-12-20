@@ -2069,6 +2069,110 @@ int test_http_client_digest(void)
 }
 
 
+/* The Digest nonce count starts at 00000001 for each new server nonce and
+ * counts up while the server keeps its nonce (RFC 7616, 3.4) */
+int test_http_client_digest_nc(void)
+{
+	static const struct {
+		const char *challenge;
+		const char *nc;
+	} steps[] = {
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"n1\"",
+		 "nc=00000001"},
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"n1\"",
+		 "nc=00000002"},
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"n1\"",
+		 "nc=00000003"},
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"n2\"",
+		 "nc=00000001"},
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"n2\","
+		 " algorithm=SHA-256", "nc=00000002"},
+	};
+	struct digest_srv *ds = NULL;
+	struct http_reqconn *conn = NULL;
+	struct http_cli *cli = NULL;
+	struct dnsc *dnsc = NULL;
+	struct dns_server *dns_srv = NULL;
+	struct canned_test ct;
+	struct pl user, pass, url;
+	struct sa srv;
+	char uri[64];
+	size_t i;
+	int err;
+
+	err = dns_server_alloc(&dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = digest_srv_alloc(&ds, steps[0].challenge);
+	TEST_ERR(err);
+
+	err = tcp_sock_local_get(ds->ts, &srv);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&cli, dnsc);
+	TEST_ERR(err);
+
+	err = http_reqconn_alloc(&conn, cli, canned_resp_handler, NULL, &ct);
+	TEST_ERR(err);
+
+	pl_set_str(&user, "Mufasa");
+	pl_set_str(&pass, "Circle Of Life");
+	err = http_reqconn_set_auth(conn, &user, &pass);
+	TEST_ERR(err);
+
+	err = http_reqconn_set_peer(conn, &srv);
+	TEST_ERR(err);
+
+	re_snprintf(uri, sizeof(uri), "http://127.0.0.1:%u/dir/index.html",
+		    sa_port(&srv));
+	pl_set_str(&url, uri);
+
+	for (i = 0; i < RE_ARRAY_SIZE(steps); i++) {
+		memset(&ct, 0, sizeof(ct));
+		ds->challenge = steps[i].challenge;
+		ds->auth[0] = '\0';
+
+		err = http_reqconn_send(conn, &url);
+		TEST_ERR(err);
+
+		err = re_main_timeout(1800);
+		TEST_ERR(err);
+
+		if (ct.err == ENOMEM) {
+			err = ENOMEM;
+			goto out;
+		}
+
+		TEST_ERR(ct.err);
+		TEST_EQUALS(200, ct.scode);
+
+		if (!strstr(ds->auth, steps[i].nc)) {
+			DEBUG_WARNING("step %zu: no '%s' in '%s'\n", i,
+				      steps[i].nc, ds->auth);
+			err = EINVAL;
+			goto out;
+		}
+
+		err = digest_expect(ds->auth, strstr(ds->auth, "SHA-256"),
+				    "Mufasa", "Circle Of Life",
+				    "/dir/index.html");
+		TEST_ERR(err);
+	}
+
+ out:
+	mem_deref(conn);
+	mem_deref(cli);
+	mem_deref(dnsc);
+	mem_deref(ds);
+	mem_deref(dns_srv);
+
+	return err;
+}
+
+
 struct basic_case {
 	const char *scheme_host;  /* "http://127.0.0.1" */
 	const char *challenge;

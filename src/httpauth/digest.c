@@ -933,8 +933,9 @@ static int digest_response(struct httpauth_digest_enc_resp *resp,
 	mbuf_rewind(mb);
 
 	if (str_str(resp->algorithm, "-sess")) {
-		err = mbuf_printf(mb, "%w:%s:%08x",
-			hash1, resp->hash_length, resp->nonce, resp->cnonce);
+		err = mbuf_printf(mb, "%w:%s:%08lx",
+			hash1, resp->hash_length, resp->nonce,
+			(unsigned long)resp->cnonce);
 		if (err)
 			goto out;
 
@@ -944,9 +945,10 @@ static int digest_response(struct httpauth_digest_enc_resp *resp,
 
 	/* DIGEST */
 	if (str_isset(resp->qop)) {
-		err = mbuf_printf(mb, "%w:%s:%08x:%08x:%s:%w",
-			hash1, resp->hash_length, resp->nonce, resp->nc,
-			resp->cnonce, resp->qop, hash2, resp->hash_length);
+		err = mbuf_printf(mb, "%w:%s:%08lx:%08lx:%s:%w",
+			hash1, resp->hash_length, resp->nonce,
+			(unsigned long)resp->nc, (unsigned long)resp->cnonce,
+			resp->qop, hash2, resp->hash_length);
 	}
 	else {
 		err = mbuf_printf(mb, "%w:%s:%w", hash1, resp->hash_length,
@@ -1003,8 +1005,9 @@ int httpauth_digest_response_print(struct re_printf *pf,
 	if (str_isset(resp->algorithm))
 		err |= re_hprintf(pf, ", algorithm=%s", resp->algorithm);
 	if (str_isset(resp->qop))
-		err |= re_hprintf(pf, ", qop=%s, cnonce=\"%08x\", nc=%08x",
-			resp->qop, resp->cnonce, resp->nc);
+		err |= re_hprintf(pf, ", qop=%s, cnonce=\"%08lx\", nc=%08lx",
+			resp->qop, (unsigned long)resp->cnonce,
+			(unsigned long)resp->nc);
 
 	if (resp->userhash)
 		err |= re_hprintf(pf, ", userhash=true");
@@ -1017,7 +1020,7 @@ int httpauth_digest_response_print(struct re_printf *pf,
 
 /**
  * Set cnonce and nc and recalculate the response value.
- * This function should be used only for unit tests
+ * For unit tests, and for a client that counts nc per server nonce
  *
  * @param resp          Httpauth_new_digest_response object pointer
  * @param chall         Received and decoded digest challenge

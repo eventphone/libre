@@ -58,6 +58,8 @@ struct http_reqconn {
 	char *tokentype;         /**< Auth token type                        */
 	struct mbuf *custhdr;    /**< Custom HTTP headers                    */
 
+	char *dnonce;            /**< Server nonce of the last Digest answer */
+	uint32_t dnc;            /**< Nonce count sent with it               */
 	int retries;             /**< Auth retry counter                     */
 	bool basic_plain;        /**< Answer Basic over plain HTTP           */
 	unsigned redir_max;      /**< Redirects to follow, 0 is off          */
@@ -92,6 +94,7 @@ static void destructor(void *arg)
 	mem_deref(conn->token);
 	mem_deref(conn->tokentype);
 	mem_deref(conn->custhdr);
+	mem_deref(conn->dnonce);
 #ifdef USE_TLS
 	mem_deref(conn->tlshn);
 #endif
@@ -125,11 +128,27 @@ static int make_digest_mb(struct mbuf *mb,
 		struct http_reqconn *conn)
 {
 	struct httpauth_digest_enc_resp *resp = NULL;
+	char *dnonce = NULL;
+	uint32_t dnc;
 	struct pl method;
 	int err;
 
 	if (!quoted_ok(conn->user) || !quoted_ok(conn->path))
 		return EINVAL;
+
+	/* The nonce count starts at 1 for each new server nonce and counts
+	 * up while the server keeps its nonce (RFC 7616, 3.4). One nonce
+	 * is remembered, the last one answered. */
+	if (conn->dnonce && !pl_strcmp(&digest->nonce, conn->dnonce) &&
+	    conn->dnc < UINT32_MAX) {
+		dnc = conn->dnc + 1;
+	}
+	else {
+		dnc = 1;
+		err = pl_strdup(&dnonce, &digest->nonce);
+		if (err)
+			return err;
+	}
 
 	pl_set_str(&method, req_met(conn));
 
@@ -140,14 +159,36 @@ static int make_digest_mb(struct mbuf *mb,
 	err = httpauth_digest_response_full(&resp, digest, &method,
 			conn->path, conn->user, conn->pass, "auth", NULL,
 			NULL, false);
-	if (err == EPROTONOSUPPORT)
-		return EAUTH;
-	else if (err)
-		return err;
+	if (err == EPROTONOSUPPORT) {
+		err = EAUTH;
+		goto out;
+	}
+	else if (err) {
+		goto out;
+	}
+
+	/* the response again, with this nonce's count */
+	err = httpauth_digest_response_set_cnonce(resp, digest, &method,
+			conn->user, conn->pass, NULL, resp->cnonce, dnc);
+	if (err)
+		goto out;
 
 	err = mbuf_printf(mb, "Authorization: %H",
 			  httpauth_digest_response_print, resp);
 	mbuf_set_pos(mb, 0);
+	if (err)
+		goto out;
+
+	if (dnonce) {
+		mem_deref(conn->dnonce);
+		conn->dnonce = dnonce;
+		dnonce = NULL;
+	}
+
+	conn->dnc = dnc;
+
+ out:
+	mem_deref(dnonce);
 	mem_deref(resp);
 	return err;
 }
