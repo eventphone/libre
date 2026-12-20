@@ -248,6 +248,10 @@ static int test_http_content_length(void)
 		{"Content-Length: 5\r\n 6\r\n",                EBADMSG, 0},
 		{"Content-Length: 5\r\n\t6\r\n",              EBADMSG, 0},
 		{"Content-Length:\r\n 5\r\n",                  0, 5},
+		/* no white space between name and colon (RFC 9112 5.1) */
+		{"Content-Length : 5\r\n",                       EBADMSG, 0},
+		{"Content-Length\t: 5\r\n",                     EBADMSG, 0},
+		{"Foo : bar\r\n",                                EBADMSG, 0},
 		{"Transfer-Encoding: chunked\r\n",                0, 0},
 		/* names whose 12-bit hash IDs equal those of Content-Length
 		 * (Khd, Kxd) and Transfer-Encoding (Cxo) are ordinary
@@ -447,10 +451,18 @@ static int test_http_server_content_length(void)
 	if (err)
 		return err;
 
-	return test_http_server_bad_request(
+	err = test_http_server_bad_request(
 		"POST /x HTTP/1.1\r\n"
 		"Content-Length: 3\r\n"
 		"Transfer-Encoding: chunked\r\n"
+		"\r\n"
+		"abc");
+	if (err)
+		return err;
+
+	return test_http_server_bad_request(
+		"POST /x HTTP/1.1\r\n"
+		"Content-Length : 3\r\n"
 		"\r\n"
 		"abc");
 }

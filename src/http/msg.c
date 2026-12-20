@@ -370,6 +370,14 @@ int http_msg_decode(struct http_msg **msgp, struct mbuf *mb, bool req)
 					break;
 				}
 
+				/* no white space between the name and the
+				 * colon (RFC 9112 5.1): peers could read
+				 * the name differently */
+				if (ws) {
+					err = EBADMSG;
+					goto out;
+				}
+
 				name.l = MAX((int)(p - name.p - ws), 0);
 				if (!name.l) {
 					err = EBADMSG;
