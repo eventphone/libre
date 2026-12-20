@@ -5,6 +5,7 @@
  */
 #include <string.h>
 #include <re.h>
+#include <re_sha.h>
 #include "test.h"
 
 
@@ -1714,6 +1715,354 @@ int test_http_client_port(void)
 	mem_deref(cli);
 	mem_deref(dnsc);
 	mem_deref(dns_srv);
+
+	return err;
+}
+
+
+/* Digest test server: a tcp_listen() socket on 127.0.0.1 that answers a
+ * request without an Authorization header with 401 and `challenge` as its
+ * WWW-Authenticate value, and one with the header with 200 (a request
+ * with the header is kept in `auth`). `n_req` counts the requests. */
+struct digest_srv {
+	struct tcp_sock *ts;
+	struct tcp_conn *tc;
+	struct mbuf *rx;
+	const char *challenge;
+	char auth[1024];
+	unsigned n_req;
+};
+
+
+static void digest_srv_destructor(void *arg)
+{
+	struct digest_srv *ds = arg;
+
+	mem_deref(ds->tc);
+	mem_deref(ds->ts);
+	mem_deref(ds->rx);
+}
+
+
+static void digest_srv_recv_handler(struct mbuf *mb, void *arg)
+{
+	struct digest_srv *ds = arg;
+	struct pl hdr, line;
+	struct mbuf *mbs;
+	int err;
+
+	if (mbuf_write_mem(ds->rx, mbuf_buf(mb), mbuf_get_left(mb)))
+		return;
+
+	hdr.p = (const char *)ds->rx->buf;
+	hdr.l = ds->rx->end;
+	if (!pl_strstr(&hdr, "\r\n\r\n"))
+		return;
+
+	++ds->n_req;
+
+	mbs = mbuf_alloc(256);
+	if (!mbs)
+		return;
+
+	if (!re_regex(hdr.p, hdr.l, "\r\nAuthorization: [^\r\n]+", &line)) {
+		re_snprintf(ds->auth, sizeof(ds->auth), "%r", &line);
+		err = mbuf_printf(mbs, "HTTP/1.1 200 OK\r\n"
+				  "Content-Length: 0\r\n\r\n");
+	}
+	else {
+		err = mbuf_printf(mbs, "HTTP/1.1 401 Unauthorized\r\n"
+				  "WWW-Authenticate: %s\r\n"
+				  "Content-Length: 0\r\n\r\n",
+				  ds->challenge);
+	}
+
+	ds->rx->pos = ds->rx->end = 0;
+	if (!err) {
+		mbs->pos = 0;
+		tcp_send(ds->tc, mbs);
+	}
+
+	mem_deref(mbs);
+}
+
+
+static void digest_srv_close_handler(int err, void *arg)
+{
+	struct digest_srv *ds = arg;
+	(void)err;
+
+	ds->tc = mem_deref(ds->tc);
+}
+
+
+static void digest_srv_conn_handler(const struct sa *peer, void *arg)
+{
+	struct digest_srv *ds = arg;
+	(void)peer;
+
+	ds->tc = mem_deref(ds->tc);
+	ds->rx->pos = ds->rx->end = 0;
+	tcp_accept(&ds->tc, ds->ts, NULL, digest_srv_recv_handler,
+		   digest_srv_close_handler, ds);
+}
+
+
+static int digest_srv_alloc(struct digest_srv **dsp, const char *challenge)
+{
+	struct digest_srv *ds;
+	struct sa laddr;
+	int err;
+
+	ds = mem_zalloc(sizeof(*ds), digest_srv_destructor);
+	if (!ds)
+		return ENOMEM;
+
+	ds->challenge = challenge;
+	ds->rx = mbuf_alloc(512);
+	if (!ds->rx) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	sa_set_str(&laddr, "127.0.0.1", 0);
+	err = tcp_listen(&ds->ts, &laddr, digest_srv_conn_handler, ds);
+
+ out:
+	if (err)
+		mem_deref(ds);
+	else
+		*dsp = ds;
+
+	return err;
+}
+
+
+/* The response value for the `auth` header the server saw, computed here
+ * from the pieces the client sent: H = md5 or sha256, with qop or in the
+ * RFC 2069 form */
+static int digest_expect(const char *auth, bool sha, const char *user,
+			 const char *pass, const char *path)
+{
+	struct httpauth_digest_resp resp;
+	uint8_t h1[32], h2[32], r[32];
+	char exp[65];
+	size_t n = sha ? 32 : 16;
+	struct pl hval;
+	int err;
+
+	pl_set_str(&hval, auth);
+	err = httpauth_digest_response_decode(&resp, &hval);
+	if (err)
+		return err;
+
+	if (sha) {
+		sha256_printf(h1, "%s:%r:%s", user, &resp.realm, pass);
+		sha256_printf(h2, "GET:%s", path);
+	}
+	else {
+		md5_printf(h1, "%s:%r:%s", user, &resp.realm, pass);
+		md5_printf(h2, "GET:%s", path);
+	}
+
+	if (pl_strstr(&resp.algorithm, "-sess")) {
+		if (sha)
+			sha256_printf(h1, "%w:%r:%r", h1, n, &resp.nonce,
+				      &resp.cnonce);
+		else
+			md5_printf(h1, "%w:%r:%r", h1, n, &resp.nonce,
+				   &resp.cnonce);
+	}
+
+	if (pl_isset(&resp.qop)) {
+		if (sha)
+			sha256_printf(r, "%w:%r:%r:%r:%r:%w", h1, n,
+				      &resp.nonce, &resp.nc, &resp.cnonce,
+				      &resp.qop, h2, n);
+		else
+			md5_printf(r, "%w:%r:%r:%r:%r:%w", h1, n,
+				   &resp.nonce, &resp.nc, &resp.cnonce,
+				   &resp.qop, h2, n);
+	}
+	else {
+		if (sha)
+			sha256_printf(r, "%w:%r:%w", h1, n, &resp.nonce,
+				      h2, n);
+		else
+			md5_printf(r, "%w:%r:%w", h1, n, &resp.nonce,
+				   h2, n);
+	}
+
+	re_snprintf(exp, sizeof(exp), "%w", r, n);
+
+	return pl_strcasecmp(&resp.response, exp) ? EAUTH : 0;
+}
+
+
+struct digest_case {
+	const char *challenge;
+	const char *user;
+	int exp_err;            /* what the response handler gets */
+	uint16_t exp_scode;     /* 200 after a retry, 401 if refused */
+	bool sha;
+	const char *has[4];     /* strings the Authorization must hold */
+	const char *hasnt[3];   /* ... and must not hold */
+};
+
+
+static int test_http_digest_one(const struct digest_case *dc)
+{
+	struct digest_srv *ds = NULL;
+	struct http_reqconn *conn = NULL;
+	struct http_cli *cli = NULL;
+	struct dnsc *dnsc = NULL;
+	struct dns_server *dns_srv = NULL;
+	struct canned_test ct;
+	struct pl user, pass, url;
+	struct sa srv;
+	char uri[64];
+	size_t i;
+	int err;
+
+	memset(&ct, 0, sizeof(ct));
+
+	err = dns_server_alloc(&dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = digest_srv_alloc(&ds, dc->challenge);
+	TEST_ERR(err);
+
+	err = tcp_sock_local_get(ds->ts, &srv);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&cli, dnsc);
+	TEST_ERR(err);
+
+	err = http_reqconn_alloc(&conn, cli, canned_resp_handler, NULL, &ct);
+	TEST_ERR(err);
+
+	pl_set_str(&user, dc->user);
+	pl_set_str(&pass, "Circle Of Life");
+	err = http_reqconn_set_auth(conn, &user, &pass);
+	TEST_ERR(err);
+
+	err = http_reqconn_set_peer(conn, &srv);
+	TEST_ERR(err);
+
+	re_snprintf(uri, sizeof(uri), "http://127.0.0.1:%u/dir/index.html",
+		    sa_port(&srv));
+	pl_set_str(&url, uri);
+	err = http_reqconn_send(conn, &url);
+	TEST_ERR(err);
+
+	err = re_main_timeout(1800);
+	TEST_ERR(err);
+
+	if (ct.err == ENOMEM) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	TEST_EQUALS(1, ct.n_response);
+	TEST_EQUALS(dc->exp_err, ct.err);
+	TEST_EQUALS(dc->exp_scode, ct.scode);
+
+	if (dc->exp_err) {
+		/* refused: only the first request, no answer */
+		TEST_EQUALS(1, ds->n_req);
+		TEST_EQUALS(0, ds->auth[0]);
+		goto out;
+	}
+
+	TEST_EQUALS(2, ds->n_req);
+
+	for (i = 0; i < RE_ARRAY_SIZE(dc->has) && dc->has[i]; i++) {
+		if (!strstr(ds->auth, dc->has[i])) {
+			DEBUG_WARNING("missing '%s' in '%s'\n", dc->has[i],
+				      ds->auth);
+			err = EINVAL;
+			goto out;
+		}
+	}
+
+	for (i = 0; i < RE_ARRAY_SIZE(dc->hasnt) && dc->hasnt[i]; i++) {
+		if (strstr(ds->auth, dc->hasnt[i])) {
+			DEBUG_WARNING("unexpected '%s' in '%s'\n",
+				      dc->hasnt[i], ds->auth);
+			err = EINVAL;
+			goto out;
+		}
+	}
+
+	err = digest_expect(ds->auth, dc->sha, dc->user, "Circle Of Life",
+			    "/dir/index.html");
+	TEST_ERR(err);
+
+ out:
+	mem_deref(conn);
+	mem_deref(cli);
+	mem_deref(dnsc);
+	mem_deref(ds);
+	mem_deref(dns_srv);
+
+	return err;
+}
+
+
+/* The Digest answer of the client (RFC 7616): the algorithm and qop the
+ * challenge names, opaque echoed, nc unquoted, the response value right;
+ * a challenge it cannot answer (auth-int only, an algorithm it doesn't
+ * know) is refused with EAUTH instead of being answered with MD5 */
+int test_http_client_digest(void)
+{
+	static const struct digest_case cases[] = {
+		/* SHA-256 with a qop list and opaque */
+		{"Digest realm=\"testrealm@host.com\", qop=\"auth,auth-int\","
+		 " nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\","
+		 " opaque=\"5ccc069c403ebaf9f0171e9517f40e41\","
+		 " algorithm=SHA-256", "Mufasa", 0, 200, true,
+		 {"algorithm=SHA-256", "qop=auth,", "nc=0",
+		  "opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""},
+		 {"qop=auth-int", "nc=\""}},
+		/* MD5, qop list with auth-int first */
+		{"Digest realm=\"r\", qop=\"auth-int, auth\","
+		 " nonce=\"abc\"", "Mufasa", 0, 200, false,
+		 {"algorithm=MD5", "qop=auth,"}, {"opaque", "nc=\""}},
+		/* MD5-sess */
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\","
+		 " algorithm=MD5-sess", "Mufasa", 0, 200, false,
+		 {"algorithm=MD5-sess"}, {NULL}},
+		/* no qop: RFC 2069 form */
+		{"Digest realm=\"r\", nonce=\"abc\"", "Mufasa", 0, 200, false,
+		 {"algorithm=MD5"}, {"qop", "cnonce", "nc="}},
+		/* refused */
+		{"Digest realm=\"r\", qop=\"auth-int\", nonce=\"abc\"",
+		 "Mufasa", EAUTH, 401, false, {NULL}, {NULL}},
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\","
+		 " algorithm=SHA-512-256", "Mufasa", EAUTH, 401, false,
+		 {NULL}, {NULL}},
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\","
+		 " algorithm=MD5-foo", "Mufasa", EAUTH, 401, false,
+		 {NULL}, {NULL}},
+		/* a double quote in the user name would break the header */
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\"",
+		 "Mu\"fasa", EINVAL, 401, false, {NULL}, {NULL}},
+		{"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\"",
+		 "Mu\\fasa", EINVAL, 401, false, {NULL}, {NULL}},
+	};
+	size_t i;
+	int err = 0;
+
+	for (i = 0; i < RE_ARRAY_SIZE(cases); i++) {
+		err = test_http_digest_one(&cases[i]);
+		if (err) {
+			DEBUG_WARNING("digest case %zu failed (%m)\n", i, err);
+			break;
+		}
+	}
 
 	return err;
 }

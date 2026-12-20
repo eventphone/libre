@@ -230,6 +230,7 @@ int test_http_client_nobody(void);
 int test_http_client_chunk_size(void);
 int test_http_client_port(void);
 int test_http_client_ctrl_octets(void);
+int test_http_client_digest(void);
 int test_http_client_stream_timeout(void);
 int test_http_conn(void);
 int test_http_conn_large_body(void);

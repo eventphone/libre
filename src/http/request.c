@@ -92,19 +92,42 @@ static void destructor(void *arg)
 }
 
 
+/* A value that goes into a quoted-string of the Authorization header
+ * unescaped must hold no double quote and no backslash (RFC 7616, 3.4) */
+static bool quoted_ok(const char *str)
+{
+	return str && !strpbrk(str, "\"\\");
+}
+
+
 static int make_digest_mb(struct mbuf *mb,
 		struct httpauth_digest_chall *digest,
 		struct http_reqconn *conn)
 {
-	struct httpauth_digest_resp *resp = NULL;
+	struct httpauth_digest_enc_resp *resp = NULL;
+	struct pl method;
 	int err;
 
-	err = httpauth_digest_make_response(&resp, digest, conn->path,
-			conn->met, conn->user, conn->pass, conn->body);
-	if (err)
+	if (!quoted_ok(conn->user) || !quoted_ok(conn->path))
+		return EINVAL;
+
+	pl_set_str(&method, conn->met);
+
+	/* Only qop=auth is offered: the full request body is not known
+	 * up front for auth-int. A challenge without qop is answered in
+	 * the RFC 2069 form. An unsupported qop list or algorithm is
+	 * refused. */
+	err = httpauth_digest_response_full(&resp, digest, &method,
+			conn->path, conn->user, conn->pass, "auth", NULL,
+			NULL, false);
+	if (err == EPROTONOSUPPORT)
+		return EAUTH;
+	else if (err)
 		return err;
 
-	err = httpauth_digest_response_encode(resp, mb);
+	err = mbuf_printf(mb, "Authorization: %H",
+			  httpauth_digest_response_print, resp);
+	mbuf_set_pos(mb, 0);
 	mem_deref(resp);
 	return err;
 }
