@@ -211,6 +211,7 @@ static const struct test tests[] = {
 	TEST(test_sip_via),
 	TEST(test_sip_transp_conn_close),
 	TEST(test_sip_transp_flush_held),
+	TEST(test_sip_transp_flush_in_recv),
 	TEST(test_sip_transp_reqfilter_inbound),
 	TEST(test_sip_transp_reqfilter_outbound),
 	TEST(test_sip_transp_tcp_close),

@@ -1609,6 +1609,126 @@ out:
 #endif
 
 
+
+struct flush_recv {
+	struct sip *sip;
+	struct tcp_conn *tc;
+	unsigned handled;
+	bool closed;
+	int err;
+};
+
+
+/* two requests in one segment: the second is still unread when the
+ * handler of the first returns */
+static const char flush_recv_reqs[] =
+	"OPTIONS sip:retest@127.0.0.1 SIP/2.0\r\n"
+	"Via: SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bKflush1\r\n"
+	"From: <sip:peer@127.0.0.1>;tag=1\r\n"
+	"To: <sip:retest@127.0.0.1>\r\n"
+	"Call-ID: flushrecv1\r\n"
+	"CSeq: 1 OPTIONS\r\n"
+	"Max-Forwards: 70\r\n"
+	"Content-Length: 0\r\n"
+	"\r\n"
+	"OPTIONS sip:retest@127.0.0.1 SIP/2.0\r\n"
+	"Via: SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bKflush2\r\n"
+	"From: <sip:peer@127.0.0.1>;tag=1\r\n"
+	"To: <sip:retest@127.0.0.1>\r\n"
+	"Call-ID: flushrecv2\r\n"
+	"CSeq: 1 OPTIONS\r\n"
+	"Max-Forwards: 70\r\n"
+	"Content-Length: 0\r\n"
+	"\r\n";
+
+
+static bool flush_recv_req_handler(const struct sip_msg *msg, void *arg)
+{
+	struct flush_recv *fr = arg;
+	(void)msg;
+
+	++fr->handled;
+	sip_transp_flush(fr->sip);
+
+	return true;
+}
+
+
+static void flush_recv_estab_handler(void *arg)
+{
+	struct flush_recv *fr = arg;
+	struct mbuf mb;
+
+	mb.buf  = (uint8_t *)flush_recv_reqs;
+	mb.size = sizeof(flush_recv_reqs) - 1;
+	mb.pos  = 0;
+	mb.end  = mb.size;
+
+	fr->err = tcp_send(fr->tc, &mb);
+	if (fr->err)
+		re_cancel();
+}
+
+
+static void flush_recv_close_handler(int err, void *arg)
+{
+	struct flush_recv *fr = arg;
+	(void)err;
+
+	fr->closed = true;
+	re_cancel();
+}
+
+
+/* A request handler that flushes the transports and keeps nothing of
+ * the request drops the last references to the connection it came on,
+ * while the TCP receive handler still runs on it. The connection is
+ * held until the handler returns, the request after it isn't delivered,
+ * and the connection then closes. */
+int test_sip_transp_flush_in_recv(void)
+{
+	struct flush_recv fr = {0};
+	struct sip *sip = NULL;
+	struct sip_lsnr *lsnr = NULL;
+	struct sa laddr, srv;
+	int err;
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+	fr.sip = sip;
+	err = sip_listen(&lsnr, sip, true, flush_recv_req_handler, &fr);
+	TEST_ERR(err);
+
+	err = sip_transp_laddr(sip, &srv, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+
+	err = tcp_connect(&fr.tc, &srv, flush_recv_estab_handler, NULL,
+			  flush_recv_close_handler, &fr);
+	TEST_ERR(err);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+	TEST_ERR(fr.err);
+
+	ASSERT_EQ(1, fr.handled);
+	ASSERT_TRUE(fr.closed);
+
+out:
+	mem_deref(lsnr);
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+	mem_deref(fr.tc);
+
+	return err;
+}
+
 #ifdef USE_TLS
 struct sip_transp_tls {
 	struct sip *sip;

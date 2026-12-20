@@ -559,6 +559,11 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 	size_t pos;
 	int err = 0;
 
+	/* held until the handler returns: a message handler that flushes
+	 * the transports drops the table's reference, and the message the
+	 * last one, while conn->mb is still read below */
+	mem_ref(conn);
+
 	if (conn->mb) {
 		pos = conn->mb->pos;
 
@@ -689,6 +694,11 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 		}
 		mem_deref(msg);
 
+		/* flushed or closed by a handler: nothing more is taken
+		 * from a connection that is no longer the stack's */
+		if (!conn->he.list)
+			break;
+
 		if (end <= conn->mb->end) {
 			conn->mb = mem_deref(conn->mb);
 			break;
@@ -733,6 +743,8 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
  out:
 	if (err)
 		conn_close(conn, err);
+
+	mem_deref(conn);
 }
 
 
