@@ -248,6 +248,21 @@ static void recv_handler(struct mbuf *mb, void *arg)
 			goto out;
 		}
 
+		/* Request bodies are read by Content-Length only. A request
+		 * with Transfer-Encoding cannot be read: taken as having no
+		 * body, its body would become the next request (request
+		 * smuggling). 501, and the connection closes (RFC 9112,
+		 * 6.1). */
+		if (http_msg_hdr(msg, HTTP_HDR_TRANSFER_ENCODING)) {
+			mem_deref(msg);
+			(void)http_reply(conn, 501, "Not Implemented",
+					 "Connection: close\r\n"
+					 "Content-Length: 0\r\n"
+					 "\r\n");
+			err = ENOTSUP;
+			goto out;
+		}
+
 		if (mbuf_get_left(conn->mb) < msg->clen) {
 			conn->mb->pos = pos;
 			mem_deref(msg);

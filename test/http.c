@@ -266,6 +266,7 @@ static int test_http_content_length(void)
 struct raw_client {
 	struct tcp_conn *tc;
 	struct mbuf *mb_send;
+	struct mbuf *mb_recv;
 	unsigned n_request;
 	bool closed;
 	int err;
@@ -278,6 +279,7 @@ static void raw_client_destructor(void *arg)
 
 	mem_deref(rc->tc);
 	mem_deref(rc->mb_send);
+	mem_deref(rc->mb_recv);
 }
 
 
@@ -293,8 +295,10 @@ static void raw_client_estab_handler(void *arg)
 
 static void raw_client_recv_handler(struct mbuf *mb, void *arg)
 {
-	(void)mb;
-	(void)arg;
+	struct raw_client *rc = arg;
+
+	if (mbuf_write_mem(rc->mb_recv, mbuf_buf(mb), mbuf_get_left(mb)))
+		rc->err = ENOMEM;
 }
 
 
@@ -320,8 +324,9 @@ static void raw_req_handler(struct http_conn *conn,
 
 
 /* Send a raw request to a local http_listen() server: a request that
- * fails to decode must not reach the handler and closes the connection. */
-static int test_http_server_bad_request(const char *request)
+ * fails to decode must not reach the handler and closes the connection.
+ * With `reply`, the server answers with a response starting so first. */
+static int test_http_server_refused(const char *request, const char *reply)
 {
 	struct raw_client *rc;
 	struct http_sock *sock = NULL;
@@ -333,7 +338,8 @@ static int test_http_server_bad_request(const char *request)
 		return ENOMEM;
 
 	rc->mb_send = mbuf_alloc(256);
-	if (!rc->mb_send) {
+	rc->mb_recv = mbuf_alloc(256);
+	if (!rc->mb_send || !rc->mb_recv) {
 		err = ENOMEM;
 		goto out;
 	}
@@ -367,9 +373,53 @@ static int test_http_server_bad_request(const char *request)
 	TEST_ASSERT(rc->closed);
 	TEST_EQUALS(0, rc->n_request);
 
+	if (reply) {
+		TEST_ASSERT(rc->mb_recv->end >= strlen(reply));
+		TEST_MEMCMP(reply, strlen(reply), rc->mb_recv->buf,
+			    strlen(reply));
+	}
+	else {
+		TEST_EQUALS(0, rc->mb_recv->end);
+	}
+
  out:
 	mem_deref(sock);
 	mem_deref(rc);
+	return err;
+}
+
+
+static int test_http_server_bad_request(const char *request)
+{
+	return test_http_server_refused(request, NULL);
+}
+
+
+/* The server reads request bodies by Content-Length only: a request with
+ * Transfer-Encoding gets 501 and the connection is closed, so its body is
+ * never taken for the next request */
+static int test_http_server_transfer_encoding(void)
+{
+	static const char *const reqs[] = {
+		"POST /x HTTP/1.1\r\n"
+		"Transfer-Encoding: chunked\r\n"
+		"\r\n"
+		"1c\r\nGET /y HTTP/1.1\r\nHost: z\r\n\r\n\r\n"
+		"0\r\n\r\n",
+		"POST /x HTTP/1.1\r\n"
+		"Transfer-Encoding: Chunked\r\n"
+		"\r\n"
+		"0\r\n\r\n",
+		"POST /x HTTP/1.1\r\n"
+		"Transfer-Encoding: gzip\r\n"
+		"\r\n",
+	};
+	size_t i;
+	int err = 0;
+
+	for (i = 0; i < RE_ARRAY_SIZE(reqs) && !err; i++)
+		err = test_http_server_refused(reqs[i], "HTTP/1.1 501 ");
+
 	return err;
 }
 
@@ -464,6 +514,10 @@ int test_http(void)
 		goto out;
 
 	err = test_http_server_content_length();
+	if (err)
+		goto out;
+
+	err = test_http_server_transfer_encoding();
 	if (err)
 		goto out;
 
