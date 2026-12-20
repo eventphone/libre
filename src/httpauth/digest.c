@@ -1189,6 +1189,14 @@ int httpauth_digest_response_full(struct httpauth_digest_enc_resp **presp,
 	if (err)
 		goto out;
 
+	/* A -sess algorithm hashes the cnonce into A1, but the cnonce is
+	 * sent only with a qop (RFC 7616 3.4.2): no answer could be
+	 * checked */
+	if (str_str(resp->algorithm, "-sess") && !str_isset(resp->qop)) {
+		err = EPROTONOSUPPORT;
+		goto out;
+	}
+
 	err = digest_response(resp, chall, method, user, passwd, entitybody);
 
 out:

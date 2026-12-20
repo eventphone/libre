@@ -672,6 +672,11 @@ int test_httpauth_digest_tokens(void)
 		{"SHA-512-256", "auth", "auth", EPROTONOSUPPORT, NULL, NULL},
 		{"md5-sess", "auth", "auth", 0, "auth", "MD5-sess"},
 		{NULL, "auth", "auth", 0, "auth", "MD5"},
+		/* -sess hashes the cnonce, which goes only with a qop */
+		{"MD5-sess", NULL, "auth", EPROTONOSUPPORT, NULL, NULL},
+		{"SHA-256-sess", NULL, "auth", EPROTONOSUPPORT, NULL, NULL},
+		{"MD5-sess", "auth", NULL, EPROTONOSUPPORT, NULL, NULL},
+		{"SHA-256", NULL, "auth", 0, NULL, "SHA-256"},
 	};
 	static const struct pl method = PL("GET");
 	struct httpauth_digest_enc_resp *resp = NULL;

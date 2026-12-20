@@ -2042,6 +2042,11 @@ int test_http_client_digest(void)
 		/* refused */
 		{"Digest realm=\"r\", qop=\"auth-int\", nonce=\"abc\"",
 		 "Mufasa", EAUTH, 401, false, {NULL}, {NULL}},
+		{"Digest realm=\"r\", nonce=\"abc\", algorithm=MD5-sess",
+		 "Mufasa", EAUTH, 401, false, {NULL}, {NULL}},
+		{"Digest realm=\"r\", nonce=\"abc\","
+		 " algorithm=SHA-256-sess", "Mufasa", EAUTH, 401, false,
+		 {NULL}, {NULL}},
 		{"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\","
 		 " algorithm=SHA-512-256", "Mufasa", EAUTH, 401, false,
 		 {NULL}, {NULL}},
