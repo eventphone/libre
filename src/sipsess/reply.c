@@ -73,8 +73,6 @@ static void tmr_handler(void *arg)
 		mem_deref(sess);
 		return;
 	}
-
-	mem_deref(reply);
 }
 
 
