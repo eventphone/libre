@@ -2235,4 +2235,52 @@ int test_https_client_tls_name(void)
 
 	return err;
 }
+
+
+/* An idle TLS connection serves only a request to the name it verified:
+ * two names at one address get two connections, and each request verifies
+ * its own name. (Idle connections are not reused at all today, see
+ * conn_connect(); this guards the name check for when they are.) */
+int test_https_client_tls_reuse(void)
+{
+	static const char *const hosts[] = {
+		"alt2.retest.org", "ALT1.Retest.Org", "127.0.0.1"
+	};
+	struct tlsname_test t;
+	struct sa peer1;
+	size_t i;
+	int err;
+
+	/* names alt1.retest.org, alt2.retest.org and 127.0.0.1 */
+	err = tlsname_alloc(&t, "sni/server-altname.pem");
+	if (err)
+		goto out;
+
+	err = tlsname_get(&t, "alt1.retest.org");
+	TEST_ERR(err);
+	err = t.err;
+	TEST_ERR(err);
+	TEST_EQUALS(200, t.scode);
+	peer1 = t.peer;
+
+	for (i = 0; i < RE_ARRAY_SIZE(hosts); i++) {
+		err = tlsname_get(&t, hosts[i]);
+		TEST_ERR(err);
+		err = t.err;
+		TEST_ERR(err);
+		TEST_EQUALS(200, t.scode);
+
+		/* another name at the same address, a host name or the bare
+		 * IP address: its own connection */
+		if (i == 0 || i == 2)
+			TEST_ASSERT(!sa_cmp(&peer1, &t.peer, SA_ALL));
+	}
+
+	TEST_EQUALS(4, t.n_req);
+
+ out:
+	tlsname_free(&t);
+
+	return err;
+}
 #endif

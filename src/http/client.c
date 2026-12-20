@@ -98,6 +98,7 @@ struct conn {
 	struct http_req *req;
 	struct tls_conn *sc;
 	struct tcp_conn *tc;
+	char *tlshn;       /* TLS: the name it verifies */
 	uint64_t usec;
 };
 
@@ -154,6 +155,7 @@ static void conn_destructor(void *arg)
 	hash_unlink(&conn->he);
 	mem_deref(conn->sc);
 	mem_deref(conn->tc);
+	mem_deref(conn->tlshn);
 }
 
 
@@ -579,6 +581,27 @@ static const char *req_tls_name(const struct http_req *req)
 
 	return req->host;
 }
+
+
+/* A TLS connection serves a request only if it verified the request's
+ * name: another name at the same address may have another certificate
+ * and other trust. This holds for an IP address as well, which the
+ * server's certificate is checked against (IP SANs): a connection
+ * verified for a host name does not serve a request to the bare address,
+ * nor the other way round. */
+static bool conn_tls_name_match(const struct conn *conn,
+				const struct http_req *req)
+{
+	const char *name = req_tls_name(req);
+
+	if (!name)
+		return true;
+
+	if (!conn->tlshn)
+		return false;
+
+	return 0 == str_casecmp(conn->tlshn, name);
+}
 #endif
 
 
@@ -592,6 +615,11 @@ static bool conn_cmp(struct le *le, void *arg)
 
 	if (req->secure != !!conn->sc)
 		return false;
+
+#ifdef USE_TLS
+	if (conn->sc && !conn_tls_name_match(conn, req))
+		return false;
+#endif
 
 	return conn->req == NULL;
 }
@@ -662,6 +690,10 @@ static int conn_connect(struct http_req *req)
 			goto out;
 
 		err = tls_set_verify_server(conn->sc, req_tls_name(req));
+		if (err)
+			goto out;
+
+		err = str_dup(&conn->tlshn, req_tls_name(req));
 		if (err)
 			goto out;
 	}

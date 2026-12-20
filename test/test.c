@@ -135,6 +135,7 @@ static const struct test tests[] = {
 #ifdef USE_TLS
 	TEST(test_https_request_addr),
 	TEST(test_https_client_tls_name),
+	TEST(test_https_client_tls_reuse),
 #endif
 #ifdef USE_TLS
 	TEST(test_https_loop),
