@@ -122,6 +122,229 @@ static int test_http_response_status_range(void)
 }
 
 
+static int test_http_decode_hdrs(bool req, const char *hdrs, int exp_err,
+				 unsigned exp_clen)
+{
+	struct http_msg *msg = NULL;
+	struct mbuf *mb;
+	int err;
+
+	mb = mbuf_alloc(512);
+	if (!mb)
+		return ENOMEM;
+
+	err = mbuf_printf(mb, "%s\r\n%s\r\n",
+			  req ? "POST /x HTTP/1.1" : "HTTP/1.1 200 OK", hdrs);
+	if (err)
+		goto out;
+
+	mb->pos = 0;
+
+	err = http_msg_decode(&msg, mb, req);
+	if (err != exp_err) {
+		DEBUG_WARNING("headers [%s]: err=%d, expected %d\n", hdrs,
+			      err, exp_err);
+		err = EINVAL;
+		goto out;
+	}
+
+	if (!exp_err) {
+		TEST_ASSERT(msg != NULL);
+		TEST_EQUALS(exp_clen, msg->clen);
+	}
+	else {
+		TEST_ASSERT(msg == NULL);
+	}
+
+	err = 0;
+
+ out:
+	mem_deref(msg);
+	mem_deref(mb);
+	return err;
+}
+
+
+static int test_http_content_length(void)
+{
+	static const struct {
+		const char *hdrs;
+		int err;
+		unsigned clen;
+	} tab[] = {
+		{"Content-Length: 0\r\n",                         0, 0},
+		{"Content-Length: 1234\r\n",                      0, 1234},
+		{"Content-Length: 4294967295\r\n",                0,
+		 4294967295U},
+		{"Content-Length: 4294967296\r\n",                EBADMSG, 0},
+		{"Content-Length: 99999999999999999999\r\n",      EBADMSG, 0},
+		{"Content-Length: -1\r\n",                        EBADMSG, 0},
+		{"Content-Length: +5\r\n",                        EBADMSG, 0},
+		{"Content-Length: 1 2\r\n",                       EBADMSG, 0},
+		{"Content-Length: 12abc\r\n",                     EBADMSG, 0},
+		{"Content-Length: 5, 5\r\n",                      EBADMSG, 0},
+		{"Content-Length: \r\n",                          EBADMSG, 0},
+		{"Content-Length:\r\n",                           EBADMSG, 0},
+		{"Content-Length: 5\r\nContent-Length: 5\r\n",  0, 5},
+		{"Content-Length: 5\r\nContent-Length: 6\r\n",  EBADMSG, 0},
+		{"Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+		 EBADMSG, 0},
+		{"Transfer-Encoding: chunked\r\nContent-Length: 5\r\n",
+		 EBADMSG, 0},
+		{"Content-Length: 5\r\n"
+		 "Transfer-Encoding: gzip, chunked\r\n",         EBADMSG, 0},
+		{"Transfer-Encoding: gzip, chunked\r\n"
+		 "Content-Length: 5\r\n",                        EBADMSG, 0},
+		{"Transfer-Encoding: chunked\r\n",                0, 0},
+	};
+	size_t i;
+	int err = 0;
+
+	for (i = 0; i < RE_ARRAY_SIZE(tab) && !err; i++) {
+		err = test_http_decode_hdrs(false, tab[i].hdrs, tab[i].err,
+					    tab[i].clen);
+		if (!err)
+			err = test_http_decode_hdrs(true, tab[i].hdrs,
+						    tab[i].err, tab[i].clen);
+	}
+
+	return err;
+}
+
+
+struct raw_client {
+	struct tcp_conn *tc;
+	struct mbuf *mb_send;
+	unsigned n_request;
+	bool closed;
+	int err;
+};
+
+
+static void raw_client_destructor(void *arg)
+{
+	struct raw_client *rc = arg;
+
+	mem_deref(rc->tc);
+	mem_deref(rc->mb_send);
+}
+
+
+static void raw_client_estab_handler(void *arg)
+{
+	struct raw_client *rc = arg;
+
+	rc->err = tcp_send(rc->tc, rc->mb_send);
+	if (rc->err)
+		re_cancel();
+}
+
+
+static void raw_client_recv_handler(struct mbuf *mb, void *arg)
+{
+	(void)mb;
+	(void)arg;
+}
+
+
+static void raw_client_close_handler(int err, void *arg)
+{
+	struct raw_client *rc = arg;
+	(void)err;
+
+	rc->closed = true;
+	re_cancel();
+}
+
+
+static void raw_req_handler(struct http_conn *conn,
+			    const struct http_msg *msg, void *arg)
+{
+	struct raw_client *rc = arg;
+	(void)msg;
+
+	++rc->n_request;
+	http_reply(conn, 200, "OK", "Content-Length: 0\r\n\r\n");
+}
+
+
+/* Send a raw request to a local http_listen() server: a request that
+ * fails to decode must not reach the handler and closes the connection. */
+static int test_http_server_bad_request(const char *request)
+{
+	struct raw_client *rc;
+	struct http_sock *sock = NULL;
+	struct sa laddr;
+	int err;
+
+	rc = mem_zalloc(sizeof(*rc), raw_client_destructor);
+	if (!rc)
+		return ENOMEM;
+
+	rc->mb_send = mbuf_alloc(256);
+	if (!rc->mb_send) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	err = mbuf_write_str(rc->mb_send, request);
+	if (err)
+		goto out;
+
+	rc->mb_send->pos = 0;
+
+	sa_set_str(&laddr, "127.0.0.1", 0);
+	err = http_listen(&sock, &laddr, raw_req_handler, rc);
+	if (err)
+		goto out;
+
+	err = tcp_sock_local_get(http_sock_tcp(sock), &laddr);
+	if (err)
+		goto out;
+
+	err = tcp_connect(&rc->tc, &laddr, raw_client_estab_handler,
+			  raw_client_recv_handler, raw_client_close_handler,
+			  rc);
+	if (err)
+		goto out;
+
+	err = re_main_timeout(900);
+	if (err)
+		goto out;
+
+	TEST_ERR(rc->err);
+	TEST_ASSERT(rc->closed);
+	TEST_EQUALS(0, rc->n_request);
+
+ out:
+	mem_deref(sock);
+	mem_deref(rc);
+	return err;
+}
+
+
+static int test_http_server_content_length(void)
+{
+	int err;
+
+	err = test_http_server_bad_request(
+		"POST /x HTTP/1.1\r\n"
+		"Content-Length: 3\r\n"
+		"Content-Length: 4\r\n"
+		"\r\n"
+		"abcd");
+	if (err)
+		return err;
+
+	return test_http_server_bad_request(
+		"POST /x HTTP/1.1\r\n"
+		"Content-Length: 3\r\n"
+		"Transfer-Encoding: chunked\r\n"
+		"\r\n"
+		"abc");
+}
+
+
 int test_http(void)
 {
 	static const char req[] =
@@ -178,6 +401,14 @@ int test_http(void)
 		goto out;
 
 	err = test_http_response_status_range();
+	if (err)
+		goto out;
+
+	err = test_http_content_length();
+	if (err)
+		goto out;
+
+	err = test_http_server_content_length();
 	if (err)
 		goto out;
 
@@ -300,10 +531,8 @@ static void http_req_handler(struct http_conn *conn,
 	err = http_reply(conn, 200, "OK",
 			"Transfer-Encoding: chunked\r\n"
 			"Content-Type: text/plain\r\n"
-			"Content-Length: %zu\r\n"
 			"\r\n"
 			"%b",
-			mb_body->end,
 			mb_body->buf, mb_body->end
 			);
 
@@ -379,10 +608,8 @@ static void http_put_req_handler(struct http_conn *conn,
 	err = http_reply(conn, 200, "OK",
 			 "Transfer-Encoding: chunked\r\n"
 			 "Content-Type: text/plain\r\n"
-			 "Content-Length: %zu\r\n"
 			 "\r\n"
 			 "%b",
-			 mb_body->end,
 			 mb_body->buf, mb_body->end
 			 );
 
@@ -418,7 +645,8 @@ static void http_resp_handler(int err, const struct http_msg *msg, void *arg)
 	TEST_ASSERT(!msg->prm.p);
 	TEST_EQUALS(200, msg->scode);
 	TEST_STRCMP("OK", 2, msg->reason.p, msg->reason.l);
-	TEST_EQUALS(t->clen, msg->clen);
+	/* chunked: no Content-Length */
+	TEST_EQUALS(0, msg->clen);
 
 	chunked = http_msg_hdr_has_value(msg, HTTP_HDR_TRANSFER_ENCODING,
 					 "chunked");

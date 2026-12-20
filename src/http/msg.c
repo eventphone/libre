@@ -92,11 +92,72 @@ static inline bool hdr_comma_separated(enum http_hdrid id)
 }
 
 
+/* Strict Content-Length: digits only, no overflow of uint32_t */
+static int clen_decode(uint32_t *clenp, const struct pl *val)
+{
+	uint32_t clen = 0;
+	size_t i;
+
+	if (!val->l)
+		return EBADMSG;
+
+	for (i = 0; i < val->l; i++) {
+		uint32_t d;
+
+		if (val->p[i] < '0' || val->p[i] > '9')
+			return EBADMSG;
+
+		d = (uint32_t)(val->p[i] - '0');
+
+		if (clen > (UINT32_MAX - d) / 10)
+			return EBADMSG;
+
+		clen = clen * 10 + d;
+	}
+
+	*clenp = clen;
+
+	return 0;
+}
+
+
 static inline int hdr_add(struct http_msg *msg, const struct pl *name,
 			  enum http_hdrid id, const char *p, ssize_t l)
 {
 	struct http_hdr *hdr;
+	uint32_t clen = 0;
 	int err = 0;
+
+	/* validate before the header is added (RFC 9112 section 6.3) */
+	if (id == HTTP_HDR_CONTENT_LENGTH) {
+		struct pl val;
+
+		val.p = p;
+		val.l = MAX(l, 0);
+
+		err = clen_decode(&clen, &val);
+		if (err)
+			return err;
+
+		if (http_msg_hdr(msg, HTTP_HDR_CONTENT_LENGTH) &&
+		    msg->clen != clen)
+			return EBADMSG;
+
+		if (http_msg_hdr_has_value(msg, HTTP_HDR_TRANSFER_ENCODING,
+					   "chunked"))
+			return EBADMSG;
+	}
+	else if (id == HTTP_HDR_TRANSFER_ENCODING) {
+		struct pl val;
+
+		val.p = p;
+		val.l = MAX(l, 0);
+
+		/* comma separated lists arrive one token at a time */
+		if (!pl_strcasecmp(&val, "chunked") &&
+		    http_msg_hdr(msg, HTTP_HDR_CONTENT_LENGTH))
+			return EBADMSG;
+	}
 
 	hdr = mem_zalloc(sizeof(*hdr), hdr_destructor);
 	if (!hdr)
@@ -117,7 +178,7 @@ static inline int hdr_add(struct http_msg *msg, const struct pl *name,
 		break;
 
 	case HTTP_HDR_CONTENT_LENGTH:
-		msg->clen = pl_u32(&hdr->val);
+		msg->clen = clen;
 		break;
 
 	default:
