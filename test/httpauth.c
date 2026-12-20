@@ -501,7 +501,7 @@ int test_httpauth_digest_response(void)
 			" uri=\"example.com/my/home/something\","
 			" response=\"88f41f7227700e07d0d65256714a5a1a\","
 			" opaque=\"324DF3428BCF42D29A\", algorithm=MD5,"
-			" qop=auth, cnonce=\"deadbeef\", nc=\"00000001\"",
+			" qop=auth, cnonce=\"deadbeef\", nc=00000001",
 		},
 		{
 			{
@@ -524,7 +524,7 @@ int test_httpauth_digest_response(void)
 			" response=\"c22b56ce81bbb59570f0fbbc0ba27210dbbfcb2b2"
 			"3fea371d214722f319dc41c\","
 			" opaque=\"324DF3428BCF42D29A\", algorithm=SHA-256,"
-			" qop=auth, cnonce=\"deadbeef\", nc=\"00000001\"",
+			" qop=auth, cnonce=\"deadbeef\", nc=00000001",
 		},
 		{
 			{
@@ -545,7 +545,7 @@ int test_httpauth_digest_response(void)
 			" uri=\"example.com/my/home/something\","
 			" response=\"1e79ac7105a4fdf416aaacfc50349110\","
 			" opaque=\"324DF3428BCF42D29A\", algorithm=MD5-sess,"
-			" qop=auth, cnonce=\"deadbeef\", nc=\"00000001\"",
+			" qop=auth, cnonce=\"deadbeef\", nc=00000001",
 		},
 		{
 			{
@@ -568,7 +568,7 @@ int test_httpauth_digest_response(void)
 			" response=\"2c0746b7174441314164d8d9a980d8920732de32e"
 			"16303f0e6a82970230e79e4\","
 			" opaque=\"324DF3428BCF42D29A\", algorithm=SHA-256,"
-			" qop=auth-int, cnonce=\"deadbeef\", nc=\"00000001\"",
+			" qop=auth-int, cnonce=\"deadbeef\", nc=00000001",
 		},
 	};
 
@@ -642,6 +642,83 @@ out:
 		break;
 	}
 
+	return err;
+}
+
+
+int test_httpauth_digest_tokens(void)
+{
+	static const struct {
+		const char *algorithm;
+		const char *qop;
+		const char *want_qop;
+		int err;
+		const char *resp_qop;
+		const char *resp_algorithm;
+	} testv[] = {
+		/* an exact token of the list is chosen */
+		{"MD5", "auth,auth-int", "auth", 0, "auth", "MD5"},
+		{"MD5", "auth-int, auth", "auth", 0, "auth", "MD5"},
+		{"SHA-256", "AUTH", "auth", 0, "auth", "SHA-256"},
+		/* a longer token is not the wanted one */
+		{"MD5", "auth-int", "auth", EPROTONOSUPPORT, NULL, NULL},
+		{"MD5", "xauth,authx", "auth", EPROTONOSUPPORT, NULL, NULL},
+		/* no qop in the challenge: RFC 2069 form */
+		{"MD5", NULL, "auth", 0, NULL, "MD5"},
+		/* algorithm names are whole tokens */
+		{"MD5-foo", "auth", "auth", EPROTONOSUPPORT, NULL, NULL},
+		{"SHA-256-foo", "auth", "auth", EPROTONOSUPPORT, NULL, NULL},
+		{"xMD5", "auth", "auth", EPROTONOSUPPORT, NULL, NULL},
+		{"SHA-512-256", "auth", "auth", EPROTONOSUPPORT, NULL, NULL},
+		{"md5-sess", "auth", "auth", 0, "auth", "MD5-sess"},
+		{NULL, "auth", "auth", 0, "auth", "MD5"},
+	};
+	static const struct pl method = PL("GET");
+	struct httpauth_digest_enc_resp *resp = NULL;
+	size_t i;
+	int err = 0;
+
+	for (i = 0; i < RE_ARRAY_SIZE(testv); i++) {
+		struct httpauth_digest_chall chall;
+		int e;
+
+		resp = NULL;
+		memset(&chall, 0, sizeof(chall));
+		pl_set_str(&chall.realm, "realm");
+		pl_set_str(&chall.nonce, "nonce");
+		if (testv[i].algorithm)
+			pl_set_str(&chall.algorithm, testv[i].algorithm);
+		if (testv[i].qop)
+			pl_set_str(&chall.qop, testv[i].qop);
+
+		e = httpauth_digest_response_full(&resp, &chall, &method,
+			"/", "user", "pass", testv[i].want_qop, NULL, NULL,
+			false);
+		if (e == ENOMEM) {
+			err = ENOMEM;
+			goto out;
+		}
+		TEST_EQUALS(testv[i].err, e);
+		if (e)
+			continue;
+
+		TEST_STRCMP(testv[i].resp_algorithm,
+			str_len(testv[i].resp_algorithm), resp->algorithm,
+			str_len(resp->algorithm));
+		if (testv[i].resp_qop) {
+			TEST_STRCMP(testv[i].resp_qop,
+				str_len(testv[i].resp_qop), resp->qop,
+				str_len(resp->qop));
+		}
+		else {
+			TEST_ASSERT(!resp->qop);
+		}
+
+		resp = mem_deref(resp);
+	}
+
+ out:
+	mem_deref(resp);
 	return err;
 }
 

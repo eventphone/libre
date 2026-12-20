@@ -814,6 +814,34 @@ static void httpauth_digest_response_destructor(void *arg)
 }
 
 
+/*
+ * Check if a comma-separated list of tokens (a challenge's qop) holds
+ * the token exactly, ignoring case and surrounding white space.
+ */
+static bool token_list_has(const struct pl *list, const char *tok)
+{
+	struct pl r, item;
+	const char *comma;
+
+	if (!pl_isset(list) || !str_isset(tok))
+		return false;
+
+	r = *list;
+	while (r.l) {
+		comma = memchr(r.p, ',', r.l);
+		item.p = r.p;
+		item.l = comma ? (size_t)(comma - r.p) : r.l;
+		pl_advance(&r, (ssize_t)(item.l + (comma ? 1 : 0)));
+
+		pl_trim(&item);
+		if (!pl_strcasecmp(&item, tok))
+			return true;
+	}
+
+	return false;
+}
+
+
 static int digest_response(struct httpauth_digest_enc_resp *resp,
 	const struct httpauth_digest_chall *chall,
 	const struct pl *method, const char *user,
@@ -975,7 +1003,7 @@ int httpauth_digest_response_print(struct re_printf *pf,
 	if (str_isset(resp->algorithm))
 		err |= re_hprintf(pf, ", algorithm=%s", resp->algorithm);
 	if (str_isset(resp->qop))
-		err |= re_hprintf(pf, ", qop=%s, cnonce=\"%08x\", nc=\"%08x\"",
+		err |= re_hprintf(pf, ", qop=%s, cnonce=\"%08x\", nc=%08x",
 			resp->qop, resp->cnonce, resp->nc);
 
 	if (resp->userhash)
@@ -1081,7 +1109,8 @@ int httpauth_digest_response_full(struct httpauth_digest_enc_resp **presp,
 	/* copy fields */
 	err = pl_strdup(&resp->realm, &chall->realm);
 	err |= pl_strdup(&resp->nonce, &chall->nonce);
-	err |= pl_strdup(&resp->opaque, &chall->opaque);
+	if (pl_isset(&chall->opaque))
+		err |= pl_strdup(&resp->opaque, &chall->opaque);
 	if (err) {
 		goto out;
 	}
@@ -1097,9 +1126,13 @@ int httpauth_digest_response_full(struct httpauth_digest_enc_resp **presp,
 		goto out;
 	}
 
-	/* qop supported by server */
-	if (pl_isset(&chall->qop) && str_isset(qop) &&
-		pl_strstr(&chall->qop, qop)) {
+	/* qop supported by server: an exact token of its list */
+	if (pl_isset(&chall->qop) && str_isset(qop)) {
+		if (!token_list_has(&chall->qop, qop)) {
+			err = EPROTONOSUPPORT;
+			goto out;
+		}
+
 		err = str_dup(&resp->qop, qop);
 		if (err)
 			goto out;
@@ -1123,23 +1156,23 @@ int httpauth_digest_response_full(struct httpauth_digest_enc_resp **presp,
 	if (err)
 		goto out;
 
-	if (pl_strstr(&chall->algorithm, "SHA-256-sess")) {
+	if (!pl_strcasecmp(&chall->algorithm, "SHA-256-sess")) {
 		resp->hashh = &sha256;
 		resp->hash_length = SHA256_DIGEST_LENGTH;
 		err = str_dup(&resp->algorithm, "SHA-256-sess");
 	}
-	else if (pl_strstr(&chall->algorithm, "SHA-256")) {
+	else if (!pl_strcasecmp(&chall->algorithm, "SHA-256")) {
 		resp->hashh = &sha256;
 		resp->hash_length = SHA256_DIGEST_LENGTH;
 		err = str_dup(&resp->algorithm, "SHA-256");
 	}
-	else if (pl_strstr(&chall->algorithm, "MD5-sess")) {
+	else if (!pl_strcasecmp(&chall->algorithm, "MD5-sess")) {
 		resp->hashh = &md5;
 		resp->hash_length = MD5_SIZE;
 		err = str_dup(&resp->algorithm, "MD5-sess");
 	}
 	else if (!pl_isset(&chall->algorithm) ||
-		pl_strstr(&chall->algorithm, "MD5")) {
+		!pl_strcasecmp(&chall->algorithm, "MD5")) {
 		resp->hashh = &md5;
 		resp->hash_length = MD5_SIZE;
 		err = str_dup(&resp->algorithm, "MD5");
