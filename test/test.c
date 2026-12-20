@@ -76,6 +76,8 @@ static const struct test tests[] = {
 	TEST(test_dns_reg),
 	TEST(test_dns_rr),
 	TEST(test_dns_rr_dup),
+	TEST(test_dns_rrlist_cname),
+	TEST(test_dns_rrlist_cname_chain),
 	TEST(test_dsp),
 #ifdef USE_TLS
 	TEST(test_dtls),

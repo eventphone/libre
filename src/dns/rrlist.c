@@ -130,6 +130,7 @@ static struct dnsrr *rrlist_apply(struct list *rrl, const char *name,
 				  dns_rrlist_h *rrlh, void *arg)
 {
 	struct le *le = list_head(rrl);
+	const char *followed = NULL;
 
 	if (depth > CNAME_RECURSE_MAX)
 		return NULL;
@@ -158,6 +159,15 @@ static struct dnsrr *rrlist_apply(struct list *rrl, const char *name,
 		    DNS_QTYPE_ANY != type1 && DNS_QTYPE_ANY != type2 &&
 		    DNS_TYPE_CNAME != type1 && DNS_TYPE_CNAME != type2 &&
 		    DNS_TYPE_CNAME == rr->type) {
+
+			/* Follow at most one CNAME per owner name, else a
+			 * reply with many CNAMEs per name takes exponential
+			 * time */
+			if (followed && !str_casecmp(followed, rr->name))
+				continue;
+
+			followed = rr->name;
+
 			rr = rrlist_apply(rrl, rr->rdata.cname.cname, type1,
 					  type2, dnsclass, recurse, ++depth,
 					  rrlh, arg);

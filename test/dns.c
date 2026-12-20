@@ -376,6 +376,127 @@ int test_dns_rr_dup(void)
 }
 
 
+struct cname_ctx {
+	unsigned calls;
+	uint32_t want;
+};
+
+
+static bool cname_handler(struct dnsrr *rr, void *arg)
+{
+	struct cname_ctx *ctx = arg;
+
+	++ctx->calls;
+
+	return rr->type == DNS_TYPE_A && rr->rdata.a.addr == ctx->want;
+}
+
+
+static int cname_add(struct list *rrl, const char *name, uint16_t type,
+		     const char *target, uint32_t addr)
+{
+	struct dnsrr *rr = dns_rr_alloc();
+	int err = 0;
+
+	if (!rr)
+		return ENOMEM;
+
+	rr->type = type;
+	rr->dnsclass = DNS_CLASS_IN;
+	rr->ttl = 3600;
+	err = str_dup(&rr->name, name);
+	if (type == DNS_TYPE_CNAME)
+		err |= str_dup(&rr->rdata.cname.cname, target);
+	else
+		rr->rdata.a.addr = addr;
+	if (err) {
+		mem_deref(rr);
+		return ENOMEM;
+	}
+
+	list_append(rrl, &rr->le_priv, rr);
+
+	return 0;
+}
+
+
+/* A chain of owner names with many CNAMEs each, all pointing to the
+ * next name: only one CNAME per name may be followed. */
+int test_dns_rrlist_cname(void)
+{
+	struct list rrl = LIST_INIT;
+	struct cname_ctx ctx;
+	struct dnsrr *rr;
+	char name[16], next[16];
+	unsigned i, j;
+	int err = 0;
+
+	for (i=0; i<8; i++) {
+
+		re_snprintf(name, sizeof(name), "n%u.test", i);
+		re_snprintf(next, sizeof(next), "n%u.test", i + 1);
+
+		for (j=0; j<8; j++) {
+			err = cname_add(&rrl, name, DNS_TYPE_CNAME, next, 0);
+			TEST_ERR(err);
+		}
+	}
+
+	err = cname_add(&rrl, "n8.test", DNS_TYPE_A, NULL, IP_127_0_0_1);
+	TEST_ERR(err);
+
+	/* The handler accepts nothing: every reachable record is tried */
+	ctx.calls = 0;
+	ctx.want = IP_127_0_0_2;
+	rr = dns_rrlist_apply2(&rrl, "n0.test", DNS_TYPE_A, DNS_TYPE_AAAA,
+			       DNS_CLASS_IN, true, cname_handler, &ctx);
+	TEST_ASSERT(rr == NULL);
+	TEST_ASSERT(ctx.calls < 100);
+
+	/* The A record at the end of the chain is still found */
+	ctx.calls = 0;
+	ctx.want = IP_127_0_0_1;
+	rr = dns_rrlist_apply2(&rrl, "n0.test", DNS_TYPE_A, DNS_TYPE_AAAA,
+			       DNS_CLASS_IN, true, cname_handler, &ctx);
+	TEST_ASSERT(rr != NULL);
+	TEST_EQUALS(IP_127_0_0_1, rr->rdata.a.addr);
+	TEST_ASSERT(ctx.calls < 100);
+
+	rr = dns_rrlist_find(&rrl, "n0.test", DNS_TYPE_A, DNS_CLASS_IN, true);
+	TEST_ASSERT(rr != NULL);
+	TEST_EQUALS(IP_127_0_0_1, rr->rdata.a.addr);
+
+ out:
+	list_flush(&rrl);
+	return err;
+}
+
+
+/* A plain single CNAME chain still resolves */
+int test_dns_rrlist_cname_chain(void)
+{
+	struct list rrl = LIST_INIT;
+	struct dnsrr *rr;
+	int err;
+
+	err  = cname_add(&rrl, "a.test", DNS_TYPE_CNAME, "b.test", 0);
+	err |= cname_add(&rrl, "b.test", DNS_TYPE_CNAME, "c.test", 0);
+	err |= cname_add(&rrl, "c.test", DNS_TYPE_A, NULL, IP_127_0_0_3);
+	TEST_ERR(err);
+
+	rr = dns_rrlist_find(&rrl, "a.test", DNS_TYPE_A, DNS_CLASS_IN, true);
+	TEST_ASSERT(rr != NULL);
+	TEST_EQUALS(IP_127_0_0_3, rr->rdata.a.addr);
+
+	rr = dns_rrlist_find(&rrl, "a.test", DNS_TYPE_A, DNS_CLASS_IN, false);
+	TEST_ASSERT(rr == NULL);
+
+ out:
+	list_flush(&rrl);
+	return err;
+}
+
+
 /* Testcase to reproduce dname_decode looping error */
 int test_dns_dname(void)
 {
