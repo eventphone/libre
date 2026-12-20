@@ -39,6 +39,8 @@ static void destructor(void *arg)
 
 static enum http_hdrid hdr_hash(const struct pl *name)
 {
+	enum http_hdrid id;
+
 	if (!name->l)
 		return HTTP_HDR_NONE;
 
@@ -52,7 +54,34 @@ static enum http_hdrid hdr_hash(const struct pl *name)
 		break;
 	}
 
-	return (enum http_hdrid)(hash_joaat_ci(name->p, name->l) & 0xfff);
+	id = (enum http_hdrid)(hash_joaat_ci(name->p, name->l) & 0xfff);
+
+	/* An ID is 12 bits of a hash, so other names share it (Khd has
+	 * the ID of Content-Length). The headers that decide where a
+	 * message ends, or whether the connection stays open, count only
+	 * under their real name. */
+	switch (id) {
+
+	case HTTP_HDR_CONTENT_LENGTH:
+		if (pl_strcasecmp(name, "Content-Length"))
+			return HTTP_HDR_NONE;
+		break;
+
+	case HTTP_HDR_TRANSFER_ENCODING:
+		if (pl_strcasecmp(name, "Transfer-Encoding"))
+			return HTTP_HDR_NONE;
+		break;
+
+	case HTTP_HDR_CONNECTION:
+		if (pl_strcasecmp(name, "Connection"))
+			return HTTP_HDR_NONE;
+		break;
+
+	default:
+		break;
+	}
+
+	return id;
 }
 
 

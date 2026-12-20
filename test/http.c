@@ -166,6 +166,48 @@ static int test_http_decode_hdrs(bool req, const char *hdrs, int exp_err,
 }
 
 
+/* A header whose name has the hash ID of Content-Length, Transfer-Encoding
+ * or Connection is found by its name only, not by that ID */
+static int test_http_hdr_collision(void)
+{
+	static const char resp[] =
+		"HTTP/1.1 200 OK\r\n"
+		"Khd: 40\r\n"
+		"Cxo: chunked\r\n"
+		"Axl: close\r\n"
+		"\r\n";
+	struct http_msg *msg = NULL;
+	struct mbuf *mb;
+	int err;
+
+	mb = mbuf_alloc(sizeof(resp));
+	if (!mb)
+		return ENOMEM;
+
+	err = mbuf_write_str(mb, resp);
+	if (err)
+		goto out;
+
+	mb->pos = 0;
+
+	err = http_msg_decode(&msg, mb, false);
+	TEST_ERR(err);
+
+	TEST_ASSERT(!http_msg_hdr(msg, HTTP_HDR_CONTENT_LENGTH));
+	TEST_ASSERT(!http_msg_hdr(msg, HTTP_HDR_TRANSFER_ENCODING));
+	TEST_ASSERT(!http_msg_hdr(msg, HTTP_HDR_CONNECTION));
+	TEST_ASSERT(http_msg_xhdr(msg, "Khd") != NULL);
+	TEST_ASSERT(http_msg_xhdr(msg, "Cxo") != NULL);
+	TEST_ASSERT(http_msg_xhdr(msg, "Axl") != NULL);
+	TEST_EQUALS(0, msg->clen);
+
+ out:
+	mem_deref(msg);
+	mem_deref(mb);
+	return err;
+}
+
+
 static int test_http_content_length(void)
 {
 	static const struct {
@@ -197,6 +239,14 @@ static int test_http_content_length(void)
 		{"Transfer-Encoding: gzip, chunked\r\n"
 		 "Content-Length: 5\r\n",                        EBADMSG, 0},
 		{"Transfer-Encoding: chunked\r\n",                0, 0},
+		/* names whose 12-bit hash IDs equal those of Content-Length
+		 * (Khd, Kxd) and Transfer-Encoding (Cxo) are ordinary
+		 * headers */
+		{"Khd: 40\r\n",                                   0, 0},
+		{"Khd: abc\r\n",                                  0, 0},
+		{"Content-Length: 5\r\nKxd: 6\r\n",           0, 5},
+		{"Cxo: chunked\r\nContent-Length: 5\r\n",     0, 5},
+		{"Content-Length: 5\r\nCxo: chunked\r\n",     0, 5},
 	};
 	size_t i;
 	int err = 0;
@@ -406,6 +456,10 @@ int test_http(void)
 		goto out;
 
 	err = test_http_content_length();
+	if (err)
+		goto out;
+
+	err = test_http_hdr_collision();
 	if (err)
 		goto out;
 
