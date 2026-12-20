@@ -128,6 +128,8 @@ static const struct test tests[] = {
 	TEST(test_http_client_basic),
 	TEST(test_http_client_redirect),
 	TEST(test_http_client_stream_timeout),
+	TEST(test_http_client_keepalive),
+	TEST(test_http_client_keepalive_close),
 	TEST(test_http_conn),
 	TEST(test_http_conn_large_body),
 	TEST(test_http_large_body),
@@ -139,6 +141,7 @@ static const struct test tests[] = {
 	TEST(test_https_request_addr),
 	TEST(test_https_client_tls_name),
 	TEST(test_https_client_tls_reuse),
+	TEST(test_https_client_tls_change),
 	TEST(test_https_client_redirect),
 #endif
 #ifdef USE_TLS

@@ -51,6 +51,7 @@ struct http_cli {
 	struct sa laddr;
 	struct sa laddr6;
 	size_t bufsize_max;
+	unsigned tls_gen;  /* counts changes of the TLS context/settings */
 };
 
 struct conn;
@@ -80,6 +81,9 @@ struct http_req {
 	bool secure;
 	bool close;
 	bool head;
+	bool reuse;        /* may go onto an idle connection */
+	bool retried;      /* sent again after a reused connection failed */
+	bool body_end;     /* the body handler has no more data */
 	http_bodyh *bodyh;
 };
 
@@ -99,6 +103,7 @@ struct conn {
 	struct tls_conn *sc;
 	struct tcp_conn *tc;
 	char *tlshn;       /* TLS: the name it verifies */
+	unsigned tls_gen;  /* TLS: cli->tls_gen it was made under */
 	uint64_t usec;
 };
 
@@ -194,7 +199,13 @@ static void req_close(struct http_req *req, int err,
 		if (req->connh)
 			req->connh(req->conn->tc, req->conn->sc, req->arg);
 
-		if (err || req->close || req->connh)
+		/* idle only after a complete exchange: the whole request
+		 * sent, the whole response read */
+		if (err || req->close || req->connh || !msg ||
+		    mbuf_get_left(req->mbreq) ||
+		    (req->bodyh && !req->body_end) ||
+		    (req->conn->sc &&
+		     req->conn->tls_gen != req->cli->tls_gen))
 			mem_deref(req->conn);
 		else
 			conn_idle(req->conn);
@@ -224,7 +235,7 @@ static void req_close(struct http_req *req, int err,
 static void try_next(struct conn *conn, int err)
 {
 	struct http_req *req = conn->req;
-	bool retry = conn->usec > 1;
+	bool reused = conn->usec > 1;
 
 	mem_deref(conn);
 
@@ -233,8 +244,18 @@ static void try_next(struct conn *conn, int err)
 
 	req->conn = NULL;
 
-	if (retry)
+	/* A reused connection the server closed meanwhile (RFC 9110,
+	 * 9.2.2): the request goes once more, on a new connection to the
+	 * same address, if no octet of the response has arrived. Only
+	 * requests that can be sent again use idle connections. */
+	if (reused) {
+		if (req->retried || req->mb || !req->reuse)
+			goto out;
+
+		req->retried = true;
 		++req->srvc;
+		mbuf_set_pos(req->mbreq, 0);
+	}
 
 	if (req->srvc > 0 && !req->msg) {
 
@@ -243,6 +264,7 @@ static void try_next(struct conn *conn, int err)
 			return;
 	}
 
+ out:
 	req_close(req, err, NULL);
 }
 
@@ -352,8 +374,10 @@ static int read_req_data(struct http_req *req)
 		return ENOMEM;
 
 	rlen = req->bodyh(mb, req->arg);
-	if (!rlen)
+	if (!rlen) {
+		req->body_end = true;
 		goto out;
+	}
 
 	err = mbuf_write_mem(req->mbreq, mb->buf, mb->end);
 	if (err)
@@ -419,7 +443,9 @@ static int send_req_buf(struct conn *conn)
 	if (err)
 		goto out;
 
-	if (!mbuf_get_left(req->mbreq)) {
+	/* Without a body handler the request stays in the buffer, so it
+	 * can be sent again on another connection */
+	if (!mbuf_get_left(req->mbreq) && req->bodyh) {
 		if (req->mbreq)
 			mbuf_rewind(req->mbreq);
 
@@ -472,20 +498,30 @@ static void estab_handler(void *arg)
 
 static void recv_handler(struct mbuf *mb, void *arg)
 {
-	const struct http_hdr *hdr;
 	struct conn *conn = arg;
 	struct http_req *req = conn->req;
 	size_t pos;
 	bool last;
 	int err;
 
-	if (!req)
+	/* An idle connection receives nothing: whatever it is, the
+	 * connection is no longer in step and is closed */
+	if (!req) {
+		mem_deref(conn);
 		return;
+	}
 
 	if (req->msg) {
 		err = req_recv(req, mb, &last);
-		if (err || last)
+		if (err)
 			goto out;
+
+		if (last) {
+			/* octets after the response: not used again */
+			if (mbuf_get_left(mb))
+				req->close = true;
+			goto out;
+		}
 
 		return;
 	}
@@ -526,8 +562,17 @@ static void recv_handler(struct mbuf *mb, void *arg)
 	if (req->datah)
 		tmr_cancel(&conn->tmr);
 
-	hdr = http_msg_hdr(req->msg, HTTP_HDR_CONNECTION);
-	if (hdr && !pl_strcasecmp(&hdr->val, "close"))
+	/* any token of the list, not only the first */
+	if (http_msg_hdr_has_value(req->msg, HTTP_HDR_CONNECTION, "close"))
+		req->close = true;
+
+	/* HTTP/1.0 closes unless it says keep-alive. After an interim
+	 * (1xx) response, which ends the request here, the final one
+	 * would still come. */
+	if ((!pl_strcmp(&req->msg->ver, "1.0") &&
+	     !http_msg_hdr_has_value(req->msg, HTTP_HDR_CONNECTION,
+				     "keep-alive")) ||
+	    req->msg->scode < 200)
 		req->close = true;
 
 	/* No body after HEAD, 1xx, 204 and 304, whatever the headers say */
@@ -546,12 +591,27 @@ static void recv_handler(struct mbuf *mb, void *arg)
 		err = EBADMSG;
 		goto out;
 	}
-	else
+	else {
 		req->rx_len = req->msg->clen;
 
+		/* Without a length the body runs until the connection
+		 * closes (RFC 9112 6.3): it is read as empty, and the
+		 * connection is not used again, or the rest of the body
+		 * would become the next response */
+		if (!http_msg_hdr(req->msg, HTTP_HDR_CONTENT_LENGTH))
+			req->close = true;
+	}
+
 	err = req_recv(req, req->mb, &last);
-	if (err || last)
+	if (err)
 		goto out;
+
+	if (last) {
+		/* octets after the response: not used again */
+		if (mbuf_get_left(req->mb))
+			req->close = true;
+		goto out;
+	}
 
 	return;
 
@@ -619,6 +679,10 @@ static bool conn_cmp(struct le *le, void *arg)
 #ifdef USE_TLS
 	if (conn->sc && !conn_tls_name_match(conn, req))
 		return false;
+
+	/* made under TLS settings that have changed since */
+	if (conn->sc && conn->tls_gen != req->cli->tls_gen)
+		return false;
 #endif
 
 	return conn->req == NULL;
@@ -634,18 +698,26 @@ static int conn_connect(struct http_req *req)
 		return EINVAL;
 
 	const struct sa *addr = &req->srvv[req->srvc];
-	struct conn *conn = list_ledata(hash_lookup(req->cli->ht_conn,
-				       sa_hash(addr, SA_ALL), conn_cmp, req));
+	struct conn *conn = NULL;
+
+	/* An idle connection, for a request that can be sent again on a
+	 * new one if the server closed it meanwhile */
+	if (req->reuse && !req->retried)
+		conn = list_ledata(hash_lookup(req->cli->ht_conn,
+					       sa_hash(addr, SA_ALL),
+					       conn_cmp, req));
 	if (conn) {
+		tmr_cancel(&conn->tmr);
+
+		/* send_req_buf() sends the request of conn->req */
+		req->conn = conn;
+		conn->req = req;
+		++conn->usec;
+
 		err = send_req_buf(conn);
 		if (!err) {
 			tmr_start(&conn->tmr, req->cli->conf.recv_timeout,
 				  timeout_handler, conn);
-
-			req->conn = conn;
-			conn->req = req;
-
-			++conn->usec;
 
 			if (mbuf_get_left(req->mbreq))
 				tcp_set_send(conn->tc, send_req_handler);
@@ -653,7 +725,10 @@ static int conn_connect(struct http_req *req)
 			return 0;
 		}
 
+		/* the idle connection is gone: a new one */
+		req->conn = NULL;
 		mem_deref(conn);
+		mbuf_set_pos(req->mbreq, 0);
 	}
 
 	conn = mem_zalloc(sizeof(*conn), conn_destructor);
@@ -696,6 +771,8 @@ static int conn_connect(struct http_req *req)
 		err = str_dup(&conn->tlshn, req_tls_name(req));
 		if (err)
 			goto out;
+
+		conn->tls_gen = req->cli->tls_gen;
 	}
 #endif
 
@@ -1004,6 +1081,15 @@ static int http_request_addr_v(struct http_req **reqp, struct http_cli *cli,
 	req->arg    = arg;
 	req->head   = !str_casecmp(met, "HEAD");
 
+	/* Idle connections serve idempotent requests (RFC 9110, 9.2.2)
+	 * that can be sent again whole: no body from a handler */
+	req->reuse  = !bodyh && (!strcmp(met, "GET") ||
+				 !strcmp(met, "HEAD") ||
+				 !strcmp(met, "OPTIONS") ||
+				 !strcmp(met, "PUT") ||
+				 !strcmp(met, "DELETE") ||
+				 !strcmp(met, "TRACE"));
+
 	err = pl_strdup(&req->host, &http_uri.host);
 	if (err)
 		goto out;
@@ -1265,6 +1351,28 @@ int http_client_alloc(struct http_cli **clip, struct dnsc *dnsc)
 
 
 #ifdef USE_TLS
+static bool conn_drop_idle_tls(struct le *le, void *arg)
+{
+	struct conn *conn = le->data;
+	(void)arg;
+
+	if (conn->sc && !conn->req)
+		mem_deref(conn);
+
+	return false;
+}
+
+
+/* The TLS context or its settings change: TLS connections made under the
+ * old ones are not used for another request. Idle ones are closed now,
+ * busy ones when their request ends (conn_cmp(), req_close()). */
+static void tls_changed(struct http_cli *cli)
+{
+	++cli->tls_gen;
+	(void)hash_apply(cli->ht_conn, conn_drop_idle_tls, NULL);
+}
+
+
 /**
  * Replace HTTP Client TLS Context
  *
@@ -1280,6 +1388,7 @@ int http_client_set_tls(struct http_cli *cli, struct tls *tls)
 
 	mem_deref(cli->tls);
 	cli->tls = mem_ref(tls);
+	tls_changed(cli);
 
 	return 0;
 }
@@ -1317,6 +1426,7 @@ int http_client_add_ca(struct http_cli *cli, const char *tls_ca)
 	if (!cli || !tls_ca)
 		return EINVAL;
 
+	tls_changed(cli);
 	return tls_add_ca(cli->tls, tls_ca);
 }
 
@@ -1334,6 +1444,7 @@ int http_client_add_capem(struct http_cli *cli, const char *capem)
 	if (!cli)
 		return EINVAL;
 
+	tls_changed(cli);
 	return tls_add_capem(cli->tls, capem);
 }
 
@@ -1351,6 +1462,7 @@ int http_client_add_crlpem(struct http_cli *cli, const char *pem)
 	if (!cli)
 		return EINVAL;
 
+	tls_changed(cli);
 	return tls_add_crlpem(cli->tls, pem);
 }
 
@@ -1369,6 +1481,7 @@ int http_client_set_cert(struct http_cli *cli, const char *path)
 	if (!cli || !path)
 		return EINVAL;
 
+	tls_changed(cli);
 	cli->cert = mem_deref(cli->cert);
 	err = fs_fread(&cli->cert, path);
 	if (err) {
@@ -1394,6 +1507,7 @@ int http_client_set_certpem(struct http_cli *cli, const char *pem)
 	if (!cli || !str_isset(pem))
 		return EINVAL;
 
+	tls_changed(cli);
 	cli->cert = mem_deref(cli->cert);
 	cli->cert = mbuf_alloc(strlen(pem));
 	return mbuf_write_str(cli->cert, pem);
@@ -1415,6 +1529,7 @@ int http_client_set_key(struct http_cli *cli, const char *path)
 	if (!cli || !path)
 		return EINVAL;
 
+	tls_changed(cli);
 	cli->key = mem_deref(cli->key);
 	err = fs_fread(&cli->key, path);
 	if (err) {
@@ -1439,6 +1554,7 @@ int http_client_set_keypem(struct http_cli *cli, const char *pem)
 	if (!cli || !str_isset(pem))
 		return EINVAL;
 
+	tls_changed(cli);
 	cli->key = mem_deref(cli->key);
 
 	cli->key = mbuf_alloc(strlen(pem));
@@ -1499,6 +1615,7 @@ int http_client_set_tls_min_version(struct http_cli *cli, int version)
 	if (!cli || !cli->tls)
 		return EINVAL;
 
+	tls_changed(cli);
 	return tls_set_min_proto_version(cli->tls, version);
 }
 
@@ -1516,6 +1633,7 @@ int http_client_set_tls_max_version(struct http_cli *cli, int version)
 	if (!cli || !cli->tls)
 		return EINVAL;
 
+	tls_changed(cli);
 	return tls_set_max_proto_version(cli->tls, version);
 }
 
@@ -1533,6 +1651,7 @@ int http_client_disable_verify_server(struct http_cli *cli)
 		return EINVAL;
 
 	tls_disable_verify_server(cli->tls);
+	tls_changed(cli);
 
 	return 0;
 }
@@ -1553,7 +1672,10 @@ int http_client_use_chainpem(struct http_cli *cli, const char *chain,
 	if (!cli || !cli->tls)
 		return EINVAL;
 
-	int err = tls_set_certificate_chain_pem(cli->tls, chain, len_chain);
+	int err;
+
+	tls_changed(cli);
+	err = tls_set_certificate_chain_pem(cli->tls, chain, len_chain);
 	if (err)
 		return err;
 
@@ -1579,6 +1701,7 @@ int http_client_use_chain(struct http_cli *cli, const char *path)
 	if (!cli || !cli->tls)
 		return EINVAL;
 
+	tls_changed(cli);
 	err =  tls_set_certificate_chain(cli->tls, path);
 	if (err)
 		return err;

@@ -2558,6 +2558,401 @@ int test_http_client_stream_timeout(void)
 }
 
 
+/* Keep-alive test: an http_listen() server that notes the client address
+ * of each request, which tells the connections apart. With `drop` it
+ * closes the connection after its answer without saying so, as a server
+ * does whose idle timeout ran out. */
+struct ka_test {
+	struct http_sock *sock;
+	struct http_cli *cli;
+	struct dnsc *dnsc;
+	struct dns_server *dns_srv;
+	struct sa srv;
+	struct sa peer;
+	unsigned n_req;
+	uint16_t scode;
+	bool drop;
+	bool noanswer;    /* close the next request's connection unanswered */
+	int err;
+};
+
+
+static void ka_req_handler(struct http_conn *conn, const struct http_msg *msg,
+			   void *arg)
+{
+	struct ka_test *t = arg;
+	(void)msg;
+
+	t->peer = *http_conn_peer(conn);
+	++t->n_req;
+
+	if (t->noanswer) {
+		t->noanswer = false;
+		http_conn_close(conn);
+		return;
+	}
+
+	http_reply(conn, 200, "OK", "Content-Length: 0\r\n\r\n");
+
+	if (t->drop)
+		http_conn_close(conn);
+}
+
+
+static void ka_resp_handler(int err, const struct http_msg *msg, void *arg)
+{
+	struct ka_test *t = arg;
+
+	t->err = err;
+	t->scode = msg ? msg->scode : 0;
+	re_cancel();
+}
+
+
+/* `met` http://127.0.0.1/ at the test server; its client address goes to
+ * `peer` */
+static int ka_send(struct ka_test *t, const char *met, struct sa *peer)
+{
+	struct http_req *req = NULL;
+	int err;
+
+	t->err = 0;
+	t->scode = 0;
+	memset(&t->peer, 0, sizeof(t->peer));
+
+	err = http_request_addr(&req, t->cli, met, "http://127.0.0.1/",
+				&t->srv, ka_resp_handler, NULL, NULL, t,
+				"Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	err = re_main_timeout(900);
+	TEST_ERR(err);
+
+	err = t->err;
+	TEST_ERR(err);
+	TEST_EQUALS(200, t->scode);
+
+	*peer = t->peer;
+
+ out:
+	mem_deref(req);
+	return err;
+}
+
+
+/* An idle connection serves the next idempotent request to the same
+ * address. A POST never goes onto an idle connection. A connection the
+ * server closed meanwhile costs the request nothing: it is sent again on a
+ * new connection. */
+int test_http_client_keepalive(void)
+{
+	struct ka_test t;
+	struct sa p1, p2, p3;
+	int err;
+
+	memset(&t, 0, sizeof(t));
+
+	err = sa_set_str(&t.srv, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = dns_server_alloc(&t.dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = http_listen(&t.sock, &t.srv, ka_req_handler, &t);
+	TEST_ERR(err);
+
+	err = tcp_sock_local_get(http_sock_tcp(t.sock), &t.srv);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&t.dnsc, NULL, &t.dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&t.cli, t.dnsc);
+	TEST_ERR(err);
+
+	/* GET, GET, HEAD: one connection */
+	err = ka_send(&t, "GET", &p1);
+	TEST_ERR(err);
+	err = ka_send(&t, "GET", &p2);
+	TEST_ERR(err);
+	TEST_ASSERT(sa_cmp(&p1, &p2, SA_ALL));
+	err = ka_send(&t, "HEAD", &p2);
+	TEST_ERR(err);
+	TEST_ASSERT(sa_cmp(&p1, &p2, SA_ALL));
+
+	/* POST: a new connection; then a GET uses one of the two idle
+	 * ones */
+	err = ka_send(&t, "POST", &p2);
+	TEST_ERR(err);
+	TEST_ASSERT(!sa_cmp(&p1, &p2, SA_ALL));
+	p3 = p2;
+	err = ka_send(&t, "GET", &p2);
+	TEST_ERR(err);
+	TEST_ASSERT(sa_cmp(&p1, &p2, SA_ALL) || sa_cmp(&p3, &p2, SA_ALL));
+	TEST_EQUALS(5, t.n_req);
+
+	/* The server drops the connection after each answer. The next GET
+	 * finds the idle connection closed and goes on a new one. */
+	t.drop = true;
+	err = ka_send(&t, "GET", &p1);
+	TEST_ERR(err);
+	err = ka_send(&t, "GET", &p2);
+	TEST_ERR(err);
+	TEST_ASSERT(!sa_cmp(&p1, &p2, SA_ALL));
+	TEST_EQUALS(7, t.n_req);
+
+	/* The server reads the request on the reused connection and closes
+	 * it without an answer: the request goes again on a new
+	 * connection */
+	t.drop = false;
+	err = ka_send(&t, "GET", &p1);
+	TEST_ERR(err);
+	t.noanswer = true;
+	err = ka_send(&t, "GET", &p2);
+	TEST_ERR(err);
+	TEST_ASSERT(!sa_cmp(&p1, &p2, SA_ALL));
+	TEST_EQUALS(10, t.n_req);
+
+ out:
+	mem_deref(t.cli);
+	mem_deref(t.dnsc);
+	mem_deref(t.sock);
+	mem_deref(t.dns_srv);
+
+	return err;
+}
+
+
+static void ka_wait_handler(void *arg)
+{
+	(void)arg;
+	re_cancel();
+}
+
+
+/* Run the main loop for `ms` milliseconds */
+static void ka_wait(uint32_t ms)
+{
+	struct tmr tmr;
+
+	tmr_init(&tmr);
+	tmr_start(&tmr, ms, ka_wait_handler, NULL);
+	(void)re_main_timeout(ms + 1000);
+	tmr_cancel(&tmr);
+}
+
+
+/* Two GETs against the canned server `data` (then `pieces`, `gap` ms
+ * apart): did they take `exp_conn` connections? The second GET waits
+ * until the pieces have arrived. */
+static int ka_canned(const char *data, const char *const *pieces,
+		     size_t npieces, uint64_t gap, unsigned exp_conn)
+{
+	struct canned_srv *cs = NULL;
+	struct http_cli *cli = NULL;
+	struct http_req *req = NULL;
+	struct dnsc *dnsc = NULL;
+	struct dns_server *dns_srv = NULL;
+	struct canned_test ct;
+	struct sa srv;
+	int i, err;
+
+	memset(&ct, 0, sizeof(ct));
+
+	err = dns_server_alloc(&dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = canned_srv_alloc(&cs, data);
+	TEST_ERR(err);
+
+	canned_srv_set_pieces(cs, pieces, npieces, gap);
+
+	err = canned_srv_addr(&srv, cs);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&cli, dnsc);
+	TEST_ERR(err);
+
+	for (i = 0; i < 2; i++) {
+		err = http_request_addr(&req, cli, "GET",
+					"http://127.0.0.1/x", &srv,
+					canned_resp_handler, NULL, NULL, &ct,
+					"\r\n");
+		TEST_ERR(err);
+
+		err = re_main_timeout(900);
+		TEST_ERR(err);
+
+		if (ct.err == ENOMEM || cs->oom) {
+			err = ENOMEM;
+			goto out;
+		}
+
+		TEST_ERR(ct.err);
+		req = mem_deref(req);
+
+		/* let what the server sends after its answer arrive */
+		if (npieces)
+			ka_wait((uint32_t)(gap * (npieces + 1)));
+	}
+
+	TEST_EQUALS(exp_conn, cs->n_conn);
+
+ out:
+	mem_deref(req);
+	mem_deref(cli);
+	mem_deref(dnsc);
+	mem_deref(cs);
+	mem_deref(dns_srv);
+
+	return err;
+}
+
+
+/* A response without Content-Length and without chunked encoding (here a
+ * 404) has a body that runs until the connection closes. The connection
+ * is not used again: the rest of that body (which looks like a response)
+ * must not become the answer to the next request, sent at once. */
+static int ka_nolen(void)
+{
+	static const char *const rest[] = {
+		"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nEVIL"
+	};
+	struct canned_srv *cs = NULL;
+	struct http_cli *cli = NULL;
+	struct http_req *req = NULL;
+	struct dnsc *dnsc = NULL;
+	struct dns_server *dns_srv = NULL;
+	struct canned_test ct;
+	struct sa srv;
+	int i, err;
+
+	err = dns_server_alloc(&dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = canned_srv_alloc(&cs, "HTTP/1.1 404 Not Found\r\n\r\n");
+	TEST_ERR(err);
+
+	canned_srv_set_pieces(cs, rest, RE_ARRAY_SIZE(rest), 50);
+
+	err = canned_srv_addr(&srv, cs);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&cli, dnsc);
+	TEST_ERR(err);
+
+	for (i = 0; i < 2; i++) {
+		memset(&ct, 0, sizeof(ct));
+
+		err = http_request_addr(&req, cli, "GET",
+					"http://127.0.0.1/x", &srv,
+					canned_resp_handler, NULL, NULL, &ct,
+					"\r\n");
+		TEST_ERR(err);
+
+		err = re_main_timeout(900);
+		TEST_ERR(err);
+
+		if (ct.err == ENOMEM || cs->oom) {
+			err = ENOMEM;
+			goto out;
+		}
+
+		TEST_ERR(ct.err);
+		TEST_EQUALS(404, ct.scode);
+		req = mem_deref(req);
+	}
+
+	TEST_EQUALS(2, cs->n_conn);
+
+ out:
+	mem_deref(req);
+	mem_deref(cli);
+	mem_deref(dnsc);
+	mem_deref(cs);
+	mem_deref(dns_srv);
+
+	return err;
+}
+
+
+/* A connection goes back to idle only when its response was complete and
+ * nothing follows it. (An ordinary answer leaves it idle: see
+ * test_http_client_keepalive; the canned server answers once per
+ * connection.) */
+int test_http_client_keepalive_close(void)
+{
+	static const char *const junk[] = {"HTTP/1.1 200 OK\r\n"};
+	static const char *const body_more[] = {"abHTTP/1.1 200 OK\r\n"};
+	int err;
+
+	err = ka_nolen();
+	if (err)
+		return err;
+
+	/* Connection: close */
+	err = ka_canned("HTTP/1.1 200 OK\r\n"
+			"Connection: close\r\n"
+			"Content-Length: 0\r\n\r\n", NULL, 0, 0, 2);
+	if (err)
+		return err;
+
+	/* close as a later token of the list */
+	err = ka_canned("HTTP/1.1 200 OK\r\n"
+			"Connection: keep-alive, close\r\n"
+			"Content-Length: 0\r\n\r\n", NULL, 0, 0, 2);
+	if (err)
+		return err;
+
+	/* HTTP/1.0 without keep-alive */
+	err = ka_canned("HTTP/1.0 200 OK\r\n"
+			"Content-Length: 0\r\n\r\n", NULL, 0, 0, 2);
+	if (err)
+		return err;
+
+	/* octets after the response */
+	err = ka_canned("HTTP/1.1 200 OK\r\n"
+			"Content-Length: 2\r\n\r\n"
+			"abHTTP/1.1 200 OK\r\n"
+			"Content-Length: 0\r\n\r\n", NULL, 0, 0, 2);
+	if (err)
+		return err;
+
+	/* the same, with the body in a later segment */
+	err = ka_canned("HTTP/1.1 200 OK\r\n"
+			"Content-Length: 2\r\n\r\n", body_more,
+			RE_ARRAY_SIZE(body_more), 50, 2);
+	if (err)
+		return err;
+
+	/* a chunked response followed by more octets */
+	err = ka_canned("HTTP/1.1 200 OK\r\n"
+			"Transfer-Encoding: chunked\r\n\r\n"
+			"2\r\nab\r\n0\r\n\r\n"
+			"HTTP/1.1 200 OK\r\n"
+			"Content-Length: 0\r\n\r\n", NULL, 0, 0, 2);
+	if (err)
+		return err;
+
+	/* octets that arrive while the connection is idle */
+	err = ka_canned("HTTP/1.1 200 OK\r\n"
+			"Content-Length: 0\r\n\r\n", junk,
+			RE_ARRAY_SIZE(junk), 100, 2);
+	if (err)
+		return err;
+
+	/* a 1xx response ends the request (interim responses are not
+	 * supported), and the connection is not used again */
+	return ka_canned("HTTP/1.1 100 Continue\r\n\r\n", NULL, 0, 0, 2);
+}
+
+
 #ifdef USE_TLS
 /* HTTPS server and client on 127.0.0.1 for the TLS name tests. The server
  * notes the client address of each request, which tells the connections
@@ -2721,8 +3116,7 @@ int test_https_client_tls_name(void)
 
 /* An idle TLS connection serves only a request to the name it verified:
  * two names at one address get two connections, and each request verifies
- * its own name. (Idle connections are not reused at all today, see
- * conn_connect(); this guards the name check for when they are.) */
+ * its own name. The same name (in any case) reuses the connection. */
 int test_https_client_tls_reuse(void)
 {
 	static const char *const hosts[] = {
@@ -2753,15 +3147,125 @@ int test_https_client_tls_reuse(void)
 		TEST_EQUALS(200, t.scode);
 
 		/* another name at the same address, a host name or the bare
-		 * IP address: its own connection */
-		if (i == 0 || i == 2)
+		 * IP address: its own connection; the first name again: the
+		 * first connection */
+		if (i == 0 || i == 2) {
 			TEST_ASSERT(!sa_cmp(&peer1, &t.peer, SA_ALL));
+		}
+		else {
+			TEST_ASSERT(sa_cmp(&peer1, &t.peer, SA_ALL));
+		}
 	}
 
 	TEST_EQUALS(4, t.n_req);
 
  out:
 	tlsname_free(&t);
+
+	return err;
+}
+
+
+/* After a change of the client's TLS context or of its settings, an idle
+ * TLS connection made under the old ones is not used again: the next
+ * request makes a new connection, which is checked by the new settings */
+int test_https_client_tls_change(void)
+{
+	struct tlsname_test t;
+	struct tls *tls2 = NULL;
+	struct http_req *req = NULL;
+	char path[256];
+	char url[128];
+	struct sa peer1;
+	int step, err;
+
+	re_snprintf(path, sizeof(path), "%s/sni/server-altname.pem",
+		    test_datapath());
+
+	/* a new context that trusts no CA: the request fails */
+	err = tlsname_alloc(&t, "sni/server-altname.pem");
+	if (err)
+		goto out;
+
+	err = tlsname_get(&t, "alt1.retest.org");
+	TEST_ERR(err);
+	err = t.err;
+	TEST_ERR(err);
+	TEST_EQUALS(1, t.n_req);
+
+	err = tls_alloc(&tls2, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+	err = http_client_set_tls(t.cli, tls2);
+	TEST_ERR(err);
+
+	err = tlsname_get(&t, "alt1.retest.org");
+	TEST_ERR(err);
+	TEST_ASSERT(t.err != 0);
+	TEST_EQUALS(1, t.n_req);
+
+	tlsname_free(&t);
+
+	/* settings changed in place: a new connection */
+	for (step = 0; step < 2; step++) {
+		err = tlsname_alloc(&t, "sni/server-altname.pem");
+		if (err)
+			goto out;
+
+		err = tlsname_get(&t, "alt1.retest.org");
+		TEST_ERR(err);
+		err = t.err;
+		TEST_ERR(err);
+		peer1 = t.peer;
+
+		if (step == 0)
+			err = http_client_add_ca(t.cli, path);
+		else
+			err = http_client_disable_verify_server(t.cli);
+		TEST_ERR(err);
+
+		err = tlsname_get(&t, "alt1.retest.org");
+		TEST_ERR(err);
+		err = t.err;
+		TEST_ERR(err);
+		TEST_EQUALS(2, t.n_req);
+		TEST_ASSERT(!sa_cmp(&peer1, &t.peer, SA_ALL));
+
+		tlsname_free(&t);
+	}
+
+	/* a change while a request is under way: its connection does not
+	 * go back to idle afterwards */
+	err = tlsname_alloc(&t, "sni/server-altname.pem");
+	if (err)
+		goto out;
+
+	re_snprintf(url, sizeof(url), "https://alt1.retest.org:%u/",
+		    sa_port(&t.srv));
+	err = http_request_addr(&req, t.cli, "GET", url, &t.srv,
+				tlsname_resp_handler, NULL, NULL, &t, "\r\n");
+	TEST_ERR(err);
+
+	err = http_client_add_ca(t.cli, path);
+	TEST_ERR(err);
+
+	err = re_main_timeout(1800);
+	TEST_ERR(err);
+	err = t.err;
+	TEST_ERR(err);
+	peer1 = t.peer;
+	req = mem_deref(req);
+
+	err = tlsname_get(&t, "alt1.retest.org");
+	TEST_ERR(err);
+	err = t.err;
+	TEST_ERR(err);
+	TEST_EQUALS(2, t.n_req);
+	TEST_ASSERT(!sa_cmp(&peer1, &t.peer, SA_ALL));
+
+ out:
+	mem_deref(req);
+	tlsname_free(&t);
+	mem_deref(tls2);
 
 	return err;
 }
