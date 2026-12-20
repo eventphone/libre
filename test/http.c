@@ -1265,6 +1265,255 @@ int test_https_request_addr(void)
 #endif
 
 
+/* Raw canned-response server: a tcp_listen() socket on 127.0.0.1 and an
+ * ephemeral port. For every accepted connection it sends the byte string
+ * `data` once the first bytes of the request arrive, then does nothing:
+ * it never closes the connection itself (a client that is not done after
+ * the canned bytes runs into the test's timeout). Stop it with mem_deref(),
+ * which closes the connections. `n_conn` counts the accepted connections.
+ * Use canned_srv_alloc() and canned_srv_addr(). */
+struct canned_srv {
+	struct tcp_sock *ts;
+	struct tcp_conn *tc;
+	struct mbuf *mb;
+	unsigned n_conn;
+	bool sent;
+};
+
+
+static void canned_srv_destructor(void *arg)
+{
+	struct canned_srv *cs = arg;
+
+	mem_deref(cs->tc);
+	mem_deref(cs->ts);
+	mem_deref(cs->mb);
+}
+
+
+static void canned_srv_recv_handler(struct mbuf *mb, void *arg)
+{
+	struct canned_srv *cs = arg;
+	struct mbuf *mbs;
+	(void)mb;
+
+	if (cs->sent)
+		return;
+
+	cs->sent = true;
+
+	mbs = mbuf_alloc(mbuf_get_left(cs->mb));
+	if (!mbs)
+		return;
+
+	if (!mbuf_write_mem(mbs, mbuf_buf(cs->mb), mbuf_get_left(cs->mb))) {
+		mbs->pos = 0;
+		tcp_send(cs->tc, mbs);
+	}
+
+	mem_deref(mbs);
+}
+
+
+static void canned_srv_close_handler(int err, void *arg)
+{
+	struct canned_srv *cs = arg;
+	(void)err;
+
+	cs->tc = mem_deref(cs->tc);
+}
+
+
+static void canned_srv_conn_handler(const struct sa *peer, void *arg)
+{
+	struct canned_srv *cs = arg;
+	(void)peer;
+
+	++cs->n_conn;
+	cs->tc = mem_deref(cs->tc);
+	cs->sent = false;
+	tcp_accept(&cs->tc, cs->ts, NULL, canned_srv_recv_handler,
+		   canned_srv_close_handler, cs);
+}
+
+
+static int canned_srv_alloc(struct canned_srv **csp, const char *data)
+{
+	struct canned_srv *cs;
+	struct sa laddr;
+	int err;
+
+	cs = mem_zalloc(sizeof(*cs), canned_srv_destructor);
+	if (!cs)
+		return ENOMEM;
+
+	cs->mb = mbuf_alloc(strlen(data));
+	if (!cs->mb) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	err = mbuf_write_str(cs->mb, data);
+	if (err)
+		goto out;
+
+	cs->mb->pos = 0;
+
+	sa_set_str(&laddr, "127.0.0.1", 0);
+	err = tcp_listen(&cs->ts, &laddr, canned_srv_conn_handler, cs);
+
+ out:
+	if (err)
+		mem_deref(cs);
+	else
+		*csp = cs;
+
+	return err;
+}
+
+
+static int canned_srv_addr(struct sa *addr, const struct canned_srv *cs)
+{
+	return tcp_sock_local_get(cs->ts, addr);
+}
+
+
+struct canned_test {
+	size_t blen;
+	unsigned n_response;
+	uint16_t scode;
+	int err;
+};
+
+
+static void canned_resp_handler(int err, const struct http_msg *msg,
+				void *arg)
+{
+	struct canned_test *ct = arg;
+
+	++ct->n_response;
+	ct->err = err;
+	if (msg) {
+		ct->scode = msg->scode;
+		ct->blen = mbuf_get_left(msg->mb);
+	}
+
+	re_cancel();
+}
+
+
+/* Request `met` against a canned response and check how it ends */
+static int test_http_canned(const char *met, const char *data,
+			    int exp_err, uint16_t exp_scode, size_t exp_blen)
+{
+	struct canned_srv *cs = NULL;
+	struct http_cli *cli = NULL;
+	struct http_req *req = NULL;
+	struct dnsc *dnsc = NULL;
+	struct dns_server *dns_srv = NULL;
+	struct canned_test ct;
+	struct sa srv;
+	int err;
+
+	memset(&ct, 0, sizeof(ct));
+
+	err = dns_server_alloc(&dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = canned_srv_alloc(&cs, data);
+	TEST_ERR(err);
+
+	err = canned_srv_addr(&srv, cs);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&cli, dnsc);
+	TEST_ERR(err);
+
+	err = http_request_addr(&req, cli, met, "http://127.0.0.1:1/x", &srv,
+				canned_resp_handler, NULL, NULL, &ct,
+				"\r\n");
+	TEST_ERR(err);
+
+	err = re_main_timeout(900);
+	TEST_ERR(err);
+
+	TEST_EQUALS(1, ct.n_response);
+
+	/* out of memory inside the client ends the request with ENOMEM */
+	if (ct.err == ENOMEM) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	TEST_EQUALS(exp_err, ct.err);
+	if (!exp_err) {
+		TEST_EQUALS(exp_scode, ct.scode);
+		TEST_EQUALS(exp_blen, ct.blen);
+	}
+
+ out:
+	mem_deref(req);
+	mem_deref(cli);
+	mem_deref(dnsc);
+	mem_deref(cs);
+	mem_deref(dns_srv);
+
+	return err;
+}
+
+
+int test_http_client_nobody(void)
+{
+	int err;
+
+	/* HEAD: the length is that of the entity, no body follows */
+	err = test_http_canned("HEAD",
+			       "HTTP/1.1 200 OK\r\n"
+			       "Content-Length: 100\r\n\r\n", 0, 200, 0);
+	if (err)
+		return err;
+
+	err = test_http_canned("GET",
+			       "HTTP/1.1 204 No Content\r\n"
+			       "Content-Length: 5\r\n\r\n", 0, 204, 0);
+	if (err)
+		return err;
+
+	err = test_http_canned("GET",
+			       "HTTP/1.1 304 Not Modified\r\n"
+			       "Content-Length: 5\r\n\r\n", 0, 304, 0);
+	if (err)
+		return err;
+
+	err = test_http_canned("GET",
+			       "HTTP/1.1 100 Continue\r\n"
+			       "Content-Length: 5\r\n\r\n", 0, 100, 0);
+	if (err)
+		return err;
+
+	/* A 2xx without length and without chunked encoding is refused */
+	err = test_http_canned("GET", "HTTP/1.1 200 OK\r\n\r\nabc",
+			       EBADMSG, 0, 0);
+	if (err)
+		return err;
+
+	/* Other codes without length keep their empty body */
+	err = test_http_canned("GET",
+			       "HTTP/1.1 302 Found\r\n"
+			       "Location: /y\r\n\r\n", 0, 302, 0);
+	if (err)
+		return err;
+
+	/* A normal response is not affected */
+	return test_http_canned("GET",
+				"HTTP/1.1 200 OK\r\n"
+				"Content-Length: 2\r\n\r\nok", 0, 200, 2);
+}
+
+
 int test_http_uri_decode(void)
 {
 	static const struct {

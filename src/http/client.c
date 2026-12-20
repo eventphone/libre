@@ -78,6 +78,7 @@ struct http_req {
 	bool chunked;
 	bool secure;
 	bool close;
+	bool head;
 	http_bodyh *bodyh;
 };
 
@@ -521,9 +522,22 @@ static void recv_handler(struct mbuf *mb, void *arg)
 	if (hdr && !pl_strcasecmp(&hdr->val, "close"))
 		req->close = true;
 
-	if (http_msg_hdr_has_value(req->msg, HTTP_HDR_TRANSFER_ENCODING,
-				   "chunked"))
+	/* No body after HEAD, 1xx, 204 and 304, whatever the headers say */
+	if (req->head || req->msg->scode < 200 || req->msg->scode == 204 ||
+	    req->msg->scode == 304) {
+		req->rx_len = 0;
+	}
+	else if (http_msg_hdr_has_value(req->msg, HTTP_HDR_TRANSFER_ENCODING,
+					"chunked")) {
 		req->chunked = true;
+	}
+	else if (!http_msg_hdr(req->msg, HTTP_HDR_CONTENT_LENGTH) &&
+		 req->msg->scode < 300) {
+		/* A 2xx body needs a length; reading until close is
+		 * not supported */
+		err = EBADMSG;
+		goto out;
+	}
 	else
 		req->rx_len = req->msg->clen;
 
@@ -861,6 +875,7 @@ static int http_request_addr_v(struct http_req **reqp, struct http_cli *cli,
 	req->datah  = datah;
 	req->bodyh  = bodyh;
 	req->arg    = arg;
+	req->head   = !str_casecmp(met, "HEAD");
 
 	err = pl_strdup(&req->host, &http_uri.host);
 	if (err)
