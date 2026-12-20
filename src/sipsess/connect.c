@@ -113,6 +113,8 @@ static void invite_resp_handler(int err, const struct sip_msg *msg, void *arg)
 
 		if (sip_msg_hdr_has_value(msg, SIP_HDR_REQUIRE, "100rel")
 				&& sess->rel100_supported) {
+			bool offer;
+
 			if (sess->rel_seq && msg->rel_seq != (sess->rel_seq+1))
 				return;
 
@@ -125,7 +127,7 @@ static void invite_resp_handler(int err, const struct sip_msg *msg, void *arg)
 					sess->progrh(msg, sess->arg);
 			}
 
-			bool offer = sdp && sess->neg_state == SDP_NEG_NONE;
+			offer = sdp && sess->neg_state == SDP_NEG_NONE;
 			if (sdp && sess->neg_state == SDP_NEG_LOCAL_OFFER) {
 				sess->neg_state = SDP_NEG_DONE;
 				if (!sess->terminated)
