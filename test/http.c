@@ -57,6 +57,71 @@ static int test_http_response_no_reasonphrase(void)
 }
 
 
+static int test_http_response_status(const char *line, int exp_err,
+				     unsigned exp_scode)
+{
+	struct http_msg *msg = NULL;
+	struct mbuf *mb;
+	int err;
+
+	mb = mbuf_alloc(512);
+	if (!mb)
+		return ENOMEM;
+
+	err = mbuf_printf(mb, "%s\r\nContent-Length: 0\r\n\r\n", line);
+	if (err)
+		goto out;
+
+	mb->pos = 0;
+
+	err = http_msg_decode(&msg, mb, false);
+	TEST_EQUALS(exp_err, err);
+	if (!exp_err) {
+		TEST_ASSERT(msg != NULL);
+		TEST_EQUALS(exp_scode, msg->scode);
+	}
+	else {
+		TEST_ASSERT(msg == NULL);
+	}
+
+	err = 0;
+
+ out:
+	mem_deref(msg);
+	mem_deref(mb);
+	return err;
+}
+
+
+static int test_http_response_status_range(void)
+{
+	int err;
+
+	err = test_http_response_status("HTTP/1.1 200 OK", 0, 200);
+	if (err)
+		return err;
+	err = test_http_response_status("HTTP/1.1 100 Continue", 0, 100);
+	if (err)
+		return err;
+	err = test_http_response_status("HTTP/1.1 599 X", 0, 599);
+	if (err)
+		return err;
+	err = test_http_response_status("HTTP/1.1 65736 OK", EBADMSG, 0);
+	if (err)
+		return err;
+	err = test_http_response_status("HTTP/1.1 099 X", EBADMSG, 0);
+	if (err)
+		return err;
+	err = test_http_response_status("HTTP/1.1 600 X", EBADMSG, 0);
+	if (err)
+		return err;
+	err = test_http_response_status("HTTP/1.1 20 X", EBADMSG, 0);
+	if (err)
+		return err;
+	return test_http_response_status("HTTP/1.1 0200 X", EBADMSG, 0);
+}
+
+
 int test_http(void)
 {
 	static const char req[] =
@@ -109,6 +174,10 @@ int test_http(void)
 		goto badmsg;
 
 	err = test_http_response_no_reasonphrase();
+	if (err)
+		goto out;
+
+	err = test_http_response_status_range();
 	if (err)
 		goto out;
 

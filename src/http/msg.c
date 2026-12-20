@@ -188,7 +188,17 @@ int http_msg_decode(struct http_msg **msgp, struct mbuf *mb, bool req)
 			goto out;
 		}
 
+		/* exactly three digits, 100-599 */
+		if (scode.l != 3) {
+			err = EBADMSG;
+			goto out;
+		}
+
 		msg->scode = pl_u32(&scode);
+		if (msg->scode < 100 || msg->scode > 599) {
+			err = EBADMSG;
+			goto out;
+		}
 	}
 
 	l -= e.p + e.l - p;
