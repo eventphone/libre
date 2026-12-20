@@ -58,6 +58,7 @@ struct http_reqconn {
 	struct mbuf *custhdr;    /**< Custom HTTP headers                    */
 
 	int retries;             /**< Auth retry counter                     */
+	bool basic_plain;        /**< Answer Basic over plain HTTP           */
 	http_resp_h *resph;      /**< HTTP response handler                  */
 	http_data_h *datah;      /**< HTTP data handler for downloads        */
 	void *arg;               /**< User data pointer for resph and datah  */
@@ -191,6 +192,21 @@ out:
 static int send_req(struct http_reqconn *conn, const struct pl *auth);
 
 
+/* Does the request URI use TLS? Decided from the URI scheme alone */
+static bool uri_is_secure(const char *uri)
+{
+	struct http_uri hu;
+	struct pl pl;
+
+	pl_set_str(&pl, uri);
+	if (http_uri_decode(&hu, &pl))
+		return false;
+
+	return !pl_strcasecmp(&hu.scheme, "https") ||
+	       !pl_strcasecmp(&hu.scheme, "wss");
+}
+
+
 static void resp_handler(int err, const struct http_msg *msg, void *arg)
 {
 	struct http_reqconn *conn = arg;
@@ -211,7 +227,7 @@ static void resp_handler(int err, const struct http_msg *msg, void *arg)
 		DEBUG_INFO("scode=%u (%m)\n", msg->scode, err);
 	}
 
-	if (err || (msg->scode != 401 && msg->scode != 403))
+	if (err || msg->scode != 401)
 		goto disconnect;
 
 	hdr = http_msg_hdr(msg, HTTP_HDR_WWW_AUTHENTICATE);
@@ -237,6 +253,11 @@ static void resp_handler(int err, const struct http_msg *msg, void *arg)
 			err = EBADMSG;
 			goto disconnect;
 		}
+
+		/* Basic sends the password in the clear: not over plain
+		 * HTTP unless allowed. The 401 goes to the handler. */
+		if (!conn->basic_plain && !uri_is_secure(conn->uri))
+			goto disconnect;
 	}
 
 	abuf = mbuf_alloc(1);
@@ -629,6 +650,29 @@ int http_reqconn_clr_header(struct http_reqconn *conn)
 		return EINVAL;
 
 	conn->custhdr = mem_deref(conn->custhdr);
+	return 0;
+}
+
+
+/**
+ * Allow or refuse answering a Basic challenge over plain HTTP
+ *
+ * Basic sends the password in the clear. By default a request to an
+ * http:// URI does not answer a Basic challenge: the 401 response goes to
+ * the response handler. Over https:// Basic is always answered. Digest and
+ * token authentication are not affected.
+ *
+ * @param conn  HTTP request connection
+ * @param allow True to answer Basic over plain HTTP (default false)
+ *
+ * @return 0 if success, otherwise errorcode
+ */
+int http_reqconn_set_basic_plain(struct http_reqconn *conn, bool allow)
+{
+	if (!conn)
+		return EINVAL;
+
+	conn->basic_plain = allow;
 	return 0;
 }
 

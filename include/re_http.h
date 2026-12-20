@@ -254,6 +254,7 @@ int http_reqconn_set_authtoken(struct http_reqconn *conn,
 		const struct pl *token);
 int http_reqconn_set_tokentype(struct http_reqconn *conn,
 		const struct pl *tokentype);
+int http_reqconn_set_basic_plain(struct http_reqconn *conn, bool allow);
 int http_reqconn_set_method(struct http_reqconn *conn, const struct pl *met);
 int http_reqconn_set_body(struct http_reqconn *conn, struct mbuf *body);
 int http_reqconn_set_ctype(struct http_reqconn *conn, const struct pl *ctype);

@@ -1729,6 +1729,7 @@ struct digest_srv {
 	struct tcp_conn *tc;
 	struct mbuf *rx;
 	const char *challenge;
+	unsigned scode;         /* of the challenge, 0 is 401 */
 	char auth[1024];
 	unsigned n_req;
 };
@@ -1771,10 +1772,10 @@ static void digest_srv_recv_handler(struct mbuf *mb, void *arg)
 				  "Content-Length: 0\r\n\r\n");
 	}
 	else {
-		err = mbuf_printf(mbs, "HTTP/1.1 401 Unauthorized\r\n"
+		err = mbuf_printf(mbs, "HTTP/1.1 %u Challenge\r\n"
 				  "WWW-Authenticate: %s\r\n"
 				  "Content-Length: 0\r\n\r\n",
-				  ds->challenge);
+				  ds->scode ? ds->scode : 401, ds->challenge);
 	}
 
 	ds->rx->pos = ds->rx->end = 0;
@@ -2060,6 +2061,138 @@ int test_http_client_digest(void)
 		err = test_http_digest_one(&cases[i]);
 		if (err) {
 			DEBUG_WARNING("digest case %zu failed (%m)\n", i, err);
+			break;
+		}
+	}
+
+	return err;
+}
+
+
+struct basic_case {
+	const char *scheme_host;  /* "http://127.0.0.1" */
+	const char *challenge;
+	unsigned scode;           /* of the challenge */
+	bool plain_ok;            /* http_reqconn_set_basic_plain() */
+	unsigned exp_req;         /* requests the server must see */
+	uint16_t exp_scode;       /* what the response handler gets */
+	const char *exp_auth;     /* start of Authorization seen, or NULL */
+};
+
+
+static int test_http_basic_one(const struct basic_case *bc)
+{
+	struct digest_srv *ds = NULL;
+	struct http_reqconn *conn = NULL;
+	struct http_cli *cli = NULL;
+	struct dnsc *dnsc = NULL;
+	struct dns_server *dns_srv = NULL;
+	struct canned_test ct;
+	struct pl user, pass, url;
+	struct sa srv;
+	char uri[64];
+	int err;
+
+	memset(&ct, 0, sizeof(ct));
+
+	err = dns_server_alloc(&dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = digest_srv_alloc(&ds, bc->challenge);
+	TEST_ERR(err);
+	ds->scode = bc->scode;
+
+	err = tcp_sock_local_get(ds->ts, &srv);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&cli, dnsc);
+	TEST_ERR(err);
+
+	err = http_reqconn_alloc(&conn, cli, canned_resp_handler, NULL, &ct);
+	TEST_ERR(err);
+
+	pl_set_str(&user, "Aladdin");
+	pl_set_str(&pass, "open sesame");
+	err = http_reqconn_set_auth(conn, &user, &pass);
+	TEST_ERR(err);
+
+	if (bc->plain_ok) {
+		err = http_reqconn_set_basic_plain(conn, true);
+		TEST_ERR(err);
+	}
+
+	err = http_reqconn_set_peer(conn, &srv);
+	TEST_ERR(err);
+
+	re_snprintf(uri, sizeof(uri), "%s:%u/x", bc->scheme_host,
+		    sa_port(&srv));
+	pl_set_str(&url, uri);
+	err = http_reqconn_send(conn, &url);
+	TEST_ERR(err);
+
+	err = re_main_timeout(1800);
+	TEST_ERR(err);
+
+	if (ct.err == ENOMEM) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	TEST_EQUALS(1, ct.n_response);
+	TEST_EQUALS(0, ct.err);
+	TEST_EQUALS(bc->exp_scode, ct.scode);
+	TEST_EQUALS(bc->exp_req, ds->n_req);
+
+	if (bc->exp_auth) {
+		TEST_STRCMP(bc->exp_auth, strlen(bc->exp_auth), ds->auth,
+			    strlen(bc->exp_auth));
+	}
+	else {
+		TEST_EQUALS(0, ds->auth[0]);
+	}
+
+ out:
+	mem_deref(conn);
+	mem_deref(cli);
+	mem_deref(dnsc);
+	mem_deref(ds);
+	mem_deref(dns_srv);
+
+	return err;
+}
+
+
+/* A Basic challenge is answered over plain HTTP only when the caller
+ * allows it; a 403 never leads to an answer; Digest over plain HTTP is
+ * still answered */
+int test_http_client_basic(void)
+{
+	static const char basic[] = "Basic realm=\"r\"";
+	static const char digest[] =
+		"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\"";
+	static const struct basic_case cases[] = {
+		/* not allowed: the 401 is delivered, no second request */
+		{"http://127.0.0.1", basic, 401, false, 1, 401, NULL},
+		/* allowed: Aladdin:open sesame */
+		{"http://127.0.0.1", basic, 401, true, 2, 200,
+		 "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="},
+		/* 403 is no reason to retry, allowed or not */
+		{"http://127.0.0.1", basic, 403, true, 1, 403, NULL},
+		{"http://127.0.0.1", basic, 403, false, 1, 403, NULL},
+		{"http://127.0.0.1", digest, 403, false, 1, 403, NULL},
+		/* Digest over plain HTTP is answered without the opt-in */
+		{"http://127.0.0.1", digest, 401, false, 2, 200, "Digest "},
+	};
+	size_t i;
+	int err = 0;
+
+	for (i = 0; i < RE_ARRAY_SIZE(cases); i++) {
+		err = test_http_basic_one(&cases[i]);
+		if (err) {
+			DEBUG_WARNING("basic case %zu failed (%m)\n", i, err);
 			break;
 		}
 	}
