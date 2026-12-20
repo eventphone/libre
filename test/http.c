@@ -238,6 +238,16 @@ static int test_http_content_length(void)
 		 "Transfer-Encoding: gzip, chunked\r\n",         EBADMSG, 0},
 		{"Transfer-Encoding: gzip, chunked\r\n"
 		 "Content-Length: 5\r\n",                        EBADMSG, 0},
+		/* the coding name ignores case */
+		{"Content-Length: 5\r\n"
+		 "Transfer-Encoding: Chunked\r\n",               EBADMSG, 0},
+		{"Transfer-Encoding: CHUNKED\r\n"
+		 "Content-Length: 5\r\n",                        EBADMSG, 0},
+		/* obs-fold: inside the value it is refused; before the
+		 * value it counts as white space (RFC 9112 5.2) */
+		{"Content-Length: 5\r\n 6\r\n",                EBADMSG, 0},
+		{"Content-Length: 5\r\n\t6\r\n",              EBADMSG, 0},
+		{"Content-Length:\r\n 5\r\n",                  0, 5},
 		{"Transfer-Encoding: chunked\r\n",                0, 0},
 		/* names whose 12-bit hash IDs equal those of Content-Length
 		 * (Khd, Kxd) and Transfer-Encoding (Cxo) are ordinary
@@ -4047,6 +4057,58 @@ static int test_http_redirect_same_origin(const char *challenge,
 }
 
 
+/* The default port, named or not, is the same origin: http://h:80/ to
+ * http://h/ and back keeps the token, the cookie and the peer address
+ * (the request still goes to the test server, whose port is set by the
+ * peer, not by the URI) */
+static int test_http_redirect_default_port(const char *uri,
+					   const char *loc)
+{
+	struct redir_test t;
+	char hdr[96];
+	struct pl pl;
+	int err;
+
+	err = redir_test_alloc(&t, NULL, NULL, false);
+	TEST_ERR(err);
+
+	re_snprintf(hdr, sizeof(hdr), "Location: %s\r\n"
+		    "Content-Length: 0\r\n\r\n", loc);
+
+	redir_srv_resp(&t.a, 0, 301, hdr, NULL);
+	redir_srv_resp(&t.a, 1, 200, "Content-Length: 0\r\n\r\n", NULL);
+
+	err = http_reqconn_set_redirects(t.conn, 1);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "tok");
+	err = http_reqconn_set_bearer(t.conn, &pl);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "Cookie: a=b");
+	err = http_reqconn_add_header(t.conn, &pl);
+	TEST_ERR(err);
+
+	err = http_reqconn_set_peer(t.conn, &t.a.addr);
+	TEST_ERR(err);
+
+	err = redir_test_send(&t, uri);
+	TEST_ERR(err);
+
+	TEST_EQUALS(0, t.err);
+	TEST_EQUALS(200, t.scode);
+	TEST_EQUALS(2, t.a.n_req);
+	TEST_ASSERT(!strncmp(t.a.req[1].auth, "Bearer tok", 10));
+	TEST_ASSERT(t.a.req[1].cookie);
+	TEST_STRCMP("/next", 5, t.a.req[1].path, strlen(t.a.req[1].path));
+
+ out:
+	redir_test_free(&t);
+
+	return err;
+}
+
+
 /* Redirects of the reqconn: the codes followed and the method and body
  * after each, the forms of Location, the hop limit, bodies of followed
  * redirects, and what changes when the origin does */
@@ -4146,6 +4208,16 @@ int test_http_client_redirect(void)
 	}
 
 	err = test_http_redirect_xorigin();
+	if (err)
+		return err;
+
+	err = test_http_redirect_default_port("http://127.0.0.1:80/start",
+					      "http://127.0.0.1/next");
+	if (err)
+		return err;
+
+	err = test_http_redirect_default_port("http://127.0.0.1/start",
+					      "http://127.0.0.1:80/next");
 	if (err)
 		return err;
 
