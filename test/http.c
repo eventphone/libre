@@ -1514,6 +1514,58 @@ int test_http_client_nobody(void)
 }
 
 
+int test_http_client_chunk_size(void)
+{
+	char resp[256];
+	char digits[2 * sizeof(size_t) + 4];
+	size_t n = 2 * sizeof(size_t);
+	int err;
+
+	/* A normal chunked body, with an extension and trailing blanks */
+	err = test_http_canned("GET",
+			       "HTTP/1.1 200 OK\r\n"
+			       "Transfer-Encoding: chunked\r\n\r\n"
+			       "2;ext=1 \r\nok\r\n0\r\n\r\n", 0, 200, 2);
+	if (err)
+		return err;
+
+	/* The largest value + 1 for the host's size_t: "1" and zeros */
+	memset(digits, '0', sizeof(digits));
+	digits[0] = '1';
+	digits[n + 1] = '\0';
+	re_snprintf(resp, sizeof(resp), "HTTP/1.1 200 OK\r\n"
+		    "Transfer-Encoding: chunked\r\n\r\n%s\r\nab\r\n",
+		    digits);
+	err = test_http_canned("GET", resp, EPROTO, 0, 0);
+	if (err)
+		return err;
+
+	/* One digit more than the size type has, all ones */
+	memset(digits, 'f', n + 1);
+	digits[n + 1] = '\0';
+	re_snprintf(resp, sizeof(resp), "HTTP/1.1 200 OK\r\n"
+		    "Transfer-Encoding: chunked\r\n\r\n%s\r\nab\r\n",
+		    digits);
+	err = test_http_canned("GET", resp, EPROTO, 0, 0);
+	if (err)
+		return err;
+
+	/* Blanks between digits join them in today's code */
+	err = test_http_canned("GET",
+			       "HTTP/1.1 200 OK\r\n"
+			       "Transfer-Encoding: chunked\r\n\r\n"
+			       "1 1\r\nok\r\n0\r\n\r\n", EPROTO, 0, 0);
+	if (err)
+		return err;
+
+	/* A character that is no hex digit */
+	return test_http_canned("GET",
+				"HTTP/1.1 200 OK\r\n"
+				"Transfer-Encoding: chunked\r\n\r\n"
+				"2x\r\nok\r\n0\r\n\r\n", EPROTO, 0, 0);
+}
+
+
 int test_http_uri_decode(void)
 {
 	static const struct {

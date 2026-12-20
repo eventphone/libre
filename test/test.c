@@ -121,6 +121,7 @@ static const struct test tests[] = {
 	TEST(test_hmac_sha256),
 	TEST(test_http),
 	TEST(test_http_client_nobody),
+	TEST(test_http_client_chunk_size),
 	TEST(test_http_conn),
 	TEST(test_http_conn_large_body),
 	TEST(test_http_large_body),

@@ -20,6 +20,7 @@ static int decode_chunk_size(struct http_chunk *chunk, struct mbuf *mb)
 		if (ch == '\n') {
 			if (chunk->digit) {
 				chunk->digit = false;
+				chunk->blank = false;
 				chunk->param = false;
 
 				return 0;
@@ -37,13 +38,20 @@ static int decode_chunk_size(struct http_chunk *chunk, struct mbuf *mb)
 			c = ch - 'A' + 10;
 		else if ('a' <= ch && ch <= 'f')
 			c = ch - 'a' + 10;
-		else if (ch == '\r' || ch == ' ' || ch == '\t')
+		else if (ch == '\r' || ch == ' ' || ch == '\t') {
+			if (chunk->digit)
+				chunk->blank = true;
 			continue;
+		}
 		else if (ch == ';' && chunk->digit) {
 			chunk->param = true;
 			continue;
 		}
 		else
+			return EPROTO;
+
+		/* no digit after a blank, and no wrap of the size */
+		if (chunk->blank || chunk->size > ((size_t)-1 >> 4))
 			return EPROTO;
 
 		chunk->digit = true;

@@ -10,6 +10,7 @@ struct http_chunk {
 	unsigned lf;
 	bool trailer;
 	bool digit;
+	bool blank;
 	bool param;
 };
 
