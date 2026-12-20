@@ -232,6 +232,7 @@ int test_http_client_port(void);
 int test_http_client_ctrl_octets(void);
 int test_http_client_digest(void);
 int test_http_client_basic(void);
+int test_http_client_redirect(void);
 int test_http_client_stream_timeout(void);
 int test_http_conn(void);
 int test_http_conn_large_body(void);
@@ -244,6 +245,7 @@ int test_http_uri_encode(void);
 int test_https_request_addr(void);
 int test_https_client_tls_name(void);
 int test_https_client_tls_reuse(void);
+int test_https_client_redirect(void);
 #endif
 #ifdef USE_TLS
 int test_https_loop(void);

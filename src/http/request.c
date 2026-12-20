@@ -35,6 +35,7 @@
 
 enum {
 	MAX_RETRIES = 3,
+	MAX_REDIRECTS = 5,
 };
 
 struct http_reqconn {
@@ -59,6 +60,10 @@ struct http_reqconn {
 
 	int retries;             /**< Auth retry counter                     */
 	bool basic_plain;        /**< Answer Basic over plain HTTP           */
+	unsigned redir_max;      /**< Redirects to follow, 0 is off          */
+	unsigned redirs;         /**< Redirects followed for this send       */
+	bool xorigin;            /**< A redirect left the first origin       */
+	bool as_get;             /**< A redirect turned the request into GET */
 	http_resp_h *resph;      /**< HTTP response handler                  */
 	http_data_h *datah;      /**< HTTP data handler for downloads        */
 	void *arg;               /**< User data pointer for resph and datah  */
@@ -93,6 +98,20 @@ static void destructor(void *arg)
 }
 
 
+/* The method of the next request: GET once a redirect turned it into one */
+static const char *req_met(const struct http_reqconn *conn)
+{
+	return conn->as_get ? "GET" : conn->met;
+}
+
+
+/* Does the next request carry a body? Not once it was turned into GET */
+static bool req_has_body(const struct http_reqconn *conn)
+{
+	return !conn->as_get && (conn->body || conn->bodyh);
+}
+
+
 /* A value that goes into a quoted-string of the Authorization header
  * unescaped must hold no double quote and no backslash (RFC 7616, 3.4) */
 static bool quoted_ok(const char *str)
@@ -112,7 +131,7 @@ static int make_digest_mb(struct mbuf *mb,
 	if (!quoted_ok(conn->user) || !quoted_ok(conn->path))
 		return EINVAL;
 
-	pl_set_str(&method, conn->met);
+	pl_set_str(&method, req_met(conn));
 
 	/* Only qop=auth is offered: the full request body is not known
 	 * up front for auth-int. A challenge without qop is answered in
@@ -207,14 +226,318 @@ static bool uri_is_secure(const char *uri)
 }
 
 
+#ifdef USE_TLS
+/* The host of a URI, as a string of its own */
+static int uri_host(char **hostp, const char *uri)
+{
+	struct http_uri hu;
+	struct pl pl;
+
+	pl_set_str(&pl, uri);
+	if (http_uri_decode(&hu, &pl))
+		return EINVAL;
+
+	return pl_strdup(hostp, &hu.host);
+}
+#endif
+
+
+/* The port of a URI, the scheme's default if it names none */
+static uint16_t uri_port(const struct http_uri *hu)
+{
+	if (hu->port)
+		return hu->port;
+
+	if (!pl_strcasecmp(&hu->scheme, "https") ||
+	    !pl_strcasecmp(&hu->scheme, "wss"))
+		return 443;
+
+	return 80;
+}
+
+
+/* Same origin (RFC 6454): scheme, host and port */
+static bool same_origin(const struct http_uri *a, const struct http_uri *b)
+{
+	return !pl_casecmp(&a->scheme, &b->scheme) &&
+	       !pl_casecmp(&a->host, &b->host) &&
+	       uri_port(a) == uri_port(b);
+}
+
+
+/* Custom headers that carry credentials or state of their origin */
+static bool hdr_is_private(const struct pl *line)
+{
+	static const char *const names[] = {
+		"Authorization", "Proxy-Authorization", "Cookie"
+	};
+	const char *colon = pl_strchr(line, ':');
+	struct pl name;
+	size_t i;
+
+	if (!colon)
+		return false;
+
+	name.p = line->p;
+	name.l = colon - line->p;
+
+	for (i = 0; i < RE_ARRAY_SIZE(names); i++) {
+		if (!pl_strcasecmp(&name, names[i]))
+			return true;
+	}
+
+	return false;
+}
+
+
+/* The custom headers without the private ones. Each line is one header
+ * ending in CRLF, with no CR or LF inside (http_reqconn_add_header()). */
+static int custhdr_public(struct mbuf **mbp, const struct mbuf *custhdr)
+{
+	struct mbuf *mb;
+	struct pl rest, line;
+	const char *lf;
+	int err = 0;
+
+	mb = mbuf_alloc(custhdr->end ? custhdr->end : 1);
+	if (!mb)
+		return ENOMEM;
+
+	rest.p = (const char *)custhdr->buf;
+	rest.l = custhdr->end;
+
+	while (rest.l && !err) {
+		lf = pl_strchr(&rest, '\n');
+		line.p = rest.p;
+		line.l = lf ? (size_t)(lf - rest.p) + 1 : rest.l;
+		pl_advance(&rest, line.l);
+
+		if (!hdr_is_private(&line))
+			err = mbuf_write_pl(mb, &line);
+	}
+
+	if (err) {
+		mem_deref(mb);
+		return err;
+	}
+
+	mbuf_set_pos(mb, 0);
+	*mbp = mb;
+	return 0;
+}
+
+
+/* Does a redirect with status `scode` turn the request into GET without a
+ * body? For 303, and for 301 and 302 after a method other than GET and
+ * HEAD (RFC 9110, 15.4) */
+static bool redirect_as_get(const struct http_reqconn *conn, uint16_t scode)
+{
+	const char *met = req_met(conn);
+
+	if (!str_casecmp(met, "GET") || !str_casecmp(met, "HEAD"))
+		return false;
+
+	return scode == 301 || scode == 302 || scode == 303;
+}
+
+
+/* A Location value without its fragment, checked: an absolute http or
+ * https URI without user information, or an absolute path. The octets go
+ * into the next request line, so the same checks apply as to a URI from
+ * the caller. Never from https to http. */
+static int location_check(const struct http_reqconn *conn,
+			  const struct pl *loc)
+{
+	struct http_uri hu;
+	size_t i;
+
+	if (!pl_isset(loc))
+		return EBADMSG;
+
+	if (loc->p[0] == '/') {
+		/* "//host/path" is a network-path reference */
+		if (loc->l > 1 && loc->p[1] == '/')
+			return EBADMSG;
+
+		for (i = 0; i < loc->l; i++) {
+			unsigned char c = (unsigned char)loc->p[i];
+
+			if (c < 0x21 || c == 0x7f)
+				return EBADMSG;
+		}
+
+		return 0;
+	}
+
+	if (http_uri_decode(&hu, loc))
+		return EBADMSG;
+
+	if (pl_strcasecmp(&hu.scheme, "http") &&
+	    pl_strcasecmp(&hu.scheme, "https"))
+		return EBADMSG;
+
+	if (pl_isset(&hu.user))
+		return EBADMSG;
+
+	if (uri_is_secure(conn->uri) && pl_strcasecmp(&hu.scheme, "https"))
+		return EPERM;
+
+	return 0;
+}
+
+
+/* Is `msg` a redirect to follow? Sets `follow` and `loc` (the Location
+ * value without its fragment) and returns 0 if so; returns 0 with
+ * `follow` false if it is no redirect to follow; returns an error if
+ * it is one that ends the request */
+static int redirect_check(const struct http_reqconn *conn,
+			  const struct http_msg *msg, bool *follow,
+			  struct pl *loc)
+{
+	const struct http_hdr *hdr;
+	const char *hash;
+	int err;
+
+	*follow = false;
+
+	if (!conn->redir_max || !msg)
+		return 0;
+
+	switch (msg->scode) {
+
+	case 301:
+	case 302:
+	case 303:
+	case 307:
+	case 308:
+		break;
+
+	default:
+		return 0;
+	}
+
+	/* A streamed body cannot be sent again: the 3xx goes to the
+	 * caller */
+	if (req_has_body(conn) && conn->bodyh &&
+	    !redirect_as_get(conn, msg->scode))
+		return 0;
+
+	if (conn->redirs >= conn->redir_max)
+		return ELOOP;
+
+	hdr = http_msg_hdr(msg, HTTP_HDR_LOCATION);
+	if (!hdr)
+		return EBADMSG;
+
+	*loc = hdr->val;
+	hash = pl_strchr(loc, '#');
+	if (hash)
+		loc->l = hash - loc->p;
+
+	err = location_check(conn, loc);
+	if (err)
+		return err;
+
+	*follow = true;
+	return 0;
+}
+
+
+/* The URI a checked Location value points to, from the current URI */
+static int redirect_uri(char **urip, const char *cur, const struct pl *loc)
+{
+	const char *auth, *path;
+
+	if (loc->p[0] != '/')
+		return pl_strdup(urip, loc);
+
+	/* scheme and authority of the current URI, then the new path */
+	auth = strstr(cur, "://");
+	if (!auth)
+		return EINVAL;
+
+	path = strchr(auth + 3, '/');
+	if (!path)
+		path = cur + strlen(cur);
+
+	return re_sdprintf(urip, "%b%r", cur, (size_t)(path - cur), loc);
+}
+
+
+static int send_auth_token(struct http_reqconn *conn);
+
+
+/* Send the request again to the checked Location `loc` of a 3xx */
+static int redirect_follow(struct http_reqconn *conn, uint16_t scode,
+			   const struct pl *loc)
+{
+	struct http_uri cur, nxt;
+	char *uri = NULL;
+	char *path = NULL;
+	struct pl pl;
+	int err;
+
+	err = redirect_uri(&uri, conn->uri, loc);
+	if (err)
+		return err;
+
+	pl_set_str(&pl, uri);
+	if (http_uri_decode(&nxt, &pl)) {
+		err = EBADMSG;
+		goto out;
+	}
+
+	pl_set_str(&pl, conn->uri);
+	if (http_uri_decode(&cur, &pl)) {
+		err = EINVAL;
+		goto out;
+	}
+
+	err = pl_strdup(&path, &nxt.path);
+	if (err)
+		goto out;
+
+	/* Credentials, the TLS name and the peer address belong to the
+	 * first origin: dropped for the rest of the chain */
+	if (!same_origin(&cur, &nxt))
+		conn->xorigin = true;
+
+	if (redirect_as_get(conn, scode))
+		conn->as_get = true;
+
+	mem_deref(conn->uri);
+	mem_deref(conn->path);
+	conn->uri = uri;
+	conn->path = path;
+	uri = NULL;
+	path = NULL;
+
+	++conn->redirs;
+	mbuf_set_pos(conn->body, 0);
+
+	DEBUG_INFO("redirect %u to %s\n", scode, conn->uri);
+
+	if (conn->token && !conn->xorigin)
+		err = send_auth_token(conn);
+	else
+		err = send_req(conn, NULL);
+
+ out:
+	mem_deref(uri);
+	mem_deref(path);
+	return err;
+}
+
+
 static void resp_handler(int err, const struct http_msg *msg, void *arg)
 {
 	struct http_reqconn *conn = arg;
 	const struct http_hdr *hdr;
 	struct httpauth_digest_chall digest;
 	struct httpauth_basic *basic = NULL;
-	struct pl auth;
+	struct pl auth, loc;
 	struct mbuf *abuf = NULL;
+	bool follow;
 
 	if (!conn)
 		return;
@@ -227,7 +550,23 @@ static void resp_handler(int err, const struct http_msg *msg, void *arg)
 		DEBUG_INFO("scode=%u (%m)\n", msg->scode, err);
 	}
 
-	if (err || msg->scode != 401)
+	if (err)
+		goto disconnect;
+
+	err = redirect_check(conn, msg, &follow, &loc);
+	if (err)
+		goto disconnect;
+
+	if (follow) {
+		err = redirect_follow(conn, msg->scode, &loc);
+		if (err)
+			goto disconnect;
+
+		goto out;
+	}
+
+	/* After a redirect to another origin there are no credentials */
+	if (msg->scode != 401 || conn->xorigin)
 		goto disconnect;
 
 	hdr = http_msg_hdr(msg, HTTP_HDR_WWW_AUTHENTICATE);
@@ -301,11 +640,17 @@ static int data_handler(const uint8_t *buf, size_t size,
 		const struct http_msg *msg, void *arg)
 {
 	struct http_reqconn *conn = arg;
+	bool follow;
+	struct pl loc;
 
 	if (!conn)
 		return EINVAL;
 
 	if (!conn->datah)
+		return 0;
+
+	/* The body of a redirect that is followed is not delivered */
+	if (!redirect_check(conn, msg, &follow, &loc) && follow)
 		return 0;
 
 	return conn->datah(buf, size, msg, conn->arg);
@@ -342,10 +687,13 @@ static int send_req(struct http_reqconn *conn, const struct pl *auth)
 	int err;
 	struct mbuf *ctbuf = NULL;
 	struct mbuf *clbuf = NULL;
+	struct mbuf *chbuf = NULL;
 	struct pl ct = PL_INIT;
 	struct pl cl = PL_INIT;
 	struct pl custh = PL_INIT;
 	const char *tlshn = NULL;
+	char *hosthn = NULL;
+	bool body;
 #if (DEBUG_LEVEL >= 7)
 	struct pl dbg;
 #endif
@@ -353,7 +701,9 @@ static int send_req(struct http_reqconn *conn, const struct pl *auth)
 	if (!conn)
 		return EINVAL;
 
-	if (conn->body || conn->bodyh) {
+	body = req_has_body(conn);
+
+	if (body) {
 		clbuf = mbuf_alloc(22);
 		if (!clbuf)
 			return ENOMEM;
@@ -369,7 +719,7 @@ static int send_req(struct http_reqconn *conn, const struct pl *auth)
 		pl_set_mbuf(&cl, clbuf);
 	}
 
-	if (conn->ctype) {
+	if (conn->ctype && !conn->as_get) {
 		ctbuf = mbuf_alloc(17 + strlen(conn->ctype));
 		mbuf_printf(ctbuf, "Content-Type: %s\r\n", conn->ctype);
 		mbuf_set_pos(ctbuf, 0);
@@ -377,8 +727,8 @@ static int send_req(struct http_reqconn *conn, const struct pl *auth)
 	}
 
 	DEBUG_INFO("send %s uri=%s path=%s len=%zu %s auth.\n",
-			conn->met, conn->uri, conn->path,
-			mbuf_get_left(conn->body),
+			req_met(conn), conn->uri, conn->path,
+			body ? mbuf_get_left(conn->body) : 0,
 			auth ? "with" : "without");
 
 	if (auth) {
@@ -386,28 +736,48 @@ static int send_req(struct http_reqconn *conn, const struct pl *auth)
 	}
 
 #if (DEBUG_LEVEL >= 7)
-	if (conn->body) {
+	if (body && conn->body) {
 		pl_set_mbuf(&dbg, conn->body);
 		DEBUG_PRINTF("postdata:\n%r\n", &dbg);
 	}
 #endif
 
-	if (conn->custhdr)
+	if (conn->custhdr && conn->xorigin) {
+		err = custhdr_public(&chbuf, conn->custhdr);
+		if (err)
+			goto out;
+
+		pl_set_mbuf(&custh, chbuf);
+	}
+	else if (conn->custhdr) {
 		pl_set_mbuf(&custh, conn->custhdr);
+	}
 
 #ifdef USE_TLS
 	tlshn = conn->tlshn;
+
+	/* While the chain stays at the first origin, the TLS name is the
+	 * one the first request used. After an origin change, a target
+	 * verifies its own host, never the reqconn's or the client-wide
+	 * name. */
+	if (conn->xorigin) {
+		err = uri_host(&hosthn, conn->uri);
+		if (err)
+			goto out;
+
+		tlshn = hosthn;
+	}
 #endif
 
 	err = http_request_addr_tls(&conn->req, conn->client,
-				    conn->met, conn->uri,
-				    sa_isset(&conn->peer, SA_ADDR) ?
+				    req_met(conn), conn->uri,
+				    (!conn->xorigin &&
+				     sa_isset(&conn->peer, SA_ADDR)) ?
 					    &conn->peer : NULL,
 				    tlshn,
 				    resp_handler,
 				    conn->datah ? data_handler : NULL,
-				    (conn->bodyh || conn->body) ?
-					    req_body_handler : NULL,
+				    body ? req_body_handler : NULL,
 				    conn,
 				    "%r%s"
 				    "User-Agent: re " RE_VERSION "\r\n"
@@ -420,11 +790,14 @@ static int send_req(struct http_reqconn *conn, const struct pl *auth)
 				    &custh,
 				    &cl);
 
+ out:
 	mem_deref(clbuf);
 	mem_deref(ctbuf);
+	mem_deref(chbuf);
+	mem_deref(hosthn);
 	if (err) {
 		DEBUG_WARNING("Could not send %s request. (%m)\n",
-			      conn->met, err);
+			      req_met(conn), err);
 		return err;
 	}
 
@@ -677,6 +1050,42 @@ int http_reqconn_set_basic_plain(struct http_reqconn *conn, bool allow)
 }
 
 
+/**
+ * Follow redirects
+ *
+ * A 301, 302, 303, 307 or 308 response with a Location that is an
+ * absolute http or https URI or an absolute path is followed, up to `max`
+ * times per http_reqconn_send(); the response handler gets the final
+ * response only. 303, and 301 or 302 after a method other than GET or
+ * HEAD, go on as GET without a body; 307 and 308 keep the method and the
+ * body, but a body from a request body handler cannot be sent again, so
+ * then the 3xx goes to the response handler. A redirect from https to
+ * http ends the request with EPERM, a bad or missing Location with
+ * EBADMSG, one hop too many with ELOOP; the 3xx goes to the response
+ * handler with that error. Once the scheme, host or port changes, the
+ * user and password, the token, the TLS host name, the peer address and
+ * custom Authorization, Proxy-Authorization and Cookie headers are not
+ * used for the rest of the chain, and each target verifies its own host
+ * name. A redirect at the same origin checks the TLS name the first
+ * request checked. The auth retry limit (MAX_RETRIES per send) counts
+ * across the whole redirect chain, and http_reqconn_set_peer() is
+ * dropped on a redirect to another origin.
+ *
+ * @param conn HTTP request connection
+ * @param max  Redirects to follow, 0 for none (default); at most 5
+ *
+ * @return 0 if success, otherwise errorcode
+ */
+int http_reqconn_set_redirects(struct http_reqconn *conn, unsigned max)
+{
+	if (!conn)
+		return EINVAL;
+
+	conn->redir_max = min(max, (unsigned)MAX_REDIRECTS);
+	return 0;
+}
+
+
 #ifdef USE_TLS
 /**
  * Set the TLS host name to verify for the requests of this connection
@@ -709,7 +1118,8 @@ int http_reqconn_set_tls_hostname(struct http_reqconn *conn,
  *
  * If set, the TCP connection goes to this address while
  * the URI's hostname is still used for the Host header and
- * TLS SNI. Useful for routing through a local proxy.
+ * TLS SNI. Useful for routing through a local proxy. The peer is not
+ * kept across a redirect to another origin.
  *
  * @param conn HTTP request connection
  * @param peer Peer address (NULL to clear)
@@ -754,6 +1164,9 @@ int http_reqconn_send(struct http_reqconn *conn, const struct pl *uri)
 		mbuf_set_pos(conn->custhdr, 0);
 
 	conn->retries = 0;
+	conn->redirs = 0;
+	conn->xorigin = false;
+	conn->as_get = false;
 	if (conn->token)
 		err = send_auth_token(conn);
 	else

@@ -2766,3 +2766,768 @@ int test_https_client_tls_reuse(void)
 	return err;
 }
 #endif
+
+
+/* Redirect test server: http_listen() on 127.0.0.1, or https_listen()
+ * with a certificate. It answers its n-th request with the n-th of its
+ * `nresp` responses (the last one again after the end) and keeps what the
+ * tests look at of its first requests in `req`. */
+struct redir_req {
+	char met[8];
+	char path[64];       /* path and query */
+	char auth[512];      /* the Authorization value, "" if none */
+	size_t blen;         /* body length */
+	bool proxy_auth;     /* had Proxy-Authorization */
+	bool cookie;         /* had Cookie */
+	bool keep;           /* had X-Keep */
+	bool ctype;          /* had Content-Type */
+};
+
+struct redir_resp {
+	uint16_t scode;
+	char hdrs[192];      /* header lines, empty line and body */
+};
+
+struct redir_srv {
+	struct http_sock *sock;
+	struct sa addr;
+	struct redir_resp resp[3];
+	size_t nresp;
+	struct redir_req req[8];
+	unsigned n_req;
+};
+
+/* Two servers, A and B, and a client with a reqconn whose handlers note
+ * how the request ends */
+struct redir_test {
+	struct redir_srv a;
+	struct redir_srv b;
+	struct dns_server *dns_srv;
+	struct dnsc *dnsc;
+	struct http_cli *cli;
+	struct http_reqconn *conn;
+	size_t blen;
+	size_t nstreamed;
+	unsigned n_response;
+	uint16_t scode;
+	bool body_sent;
+	int err;
+};
+
+
+static void redir_srv_req_handler(struct http_conn *hc,
+				  const struct http_msg *msg, void *arg)
+{
+	struct redir_srv *rs = arg;
+	const struct redir_resp *resp;
+	const struct http_hdr *hdr;
+
+	if (rs->n_req < RE_ARRAY_SIZE(rs->req)) {
+		struct redir_req *rq = &rs->req[rs->n_req];
+
+		re_snprintf(rq->met, sizeof(rq->met), "%r", &msg->met);
+		re_snprintf(rq->path, sizeof(rq->path), "%r%r", &msg->path,
+			    &msg->prm);
+		hdr = http_msg_hdr(msg, HTTP_HDR_AUTHORIZATION);
+		if (hdr)
+			re_snprintf(rq->auth, sizeof(rq->auth), "%r",
+				    &hdr->val);
+		rq->blen = mbuf_get_left(msg->mb);
+		rq->proxy_auth = NULL != http_msg_hdr(msg,
+					      HTTP_HDR_PROXY_AUTHORIZATION);
+		rq->cookie = NULL != http_msg_xhdr(msg, "Cookie");
+		rq->keep = NULL != http_msg_xhdr(msg, "X-Keep");
+		rq->ctype = NULL != http_msg_hdr(msg, HTTP_HDR_CONTENT_TYPE);
+	}
+
+	resp = &rs->resp[min((size_t)rs->n_req, rs->nresp - 1)];
+	++rs->n_req;
+
+	(void)http_reply(hc, resp->scode, "R", "%s", resp->hdrs);
+}
+
+
+/* Set the `i`-th response of `rs`; `fmt` gets the port of `port_of` */
+static void redir_srv_resp(struct redir_srv *rs, size_t i, uint16_t scode,
+			   const char *fmt, const struct redir_srv *port_of)
+{
+	rs->resp[i].scode = scode;
+	re_snprintf(rs->resp[i].hdrs, sizeof(rs->resp[i].hdrs), fmt,
+		    port_of ? sa_port(&port_of->addr) : 0);
+	if (i >= rs->nresp)
+		rs->nresp = i + 1;
+}
+
+
+static int redir_srv_listen(struct redir_srv *rs, const char *cert)
+{
+	char path[256];
+	int err;
+
+	memset(rs, 0, sizeof(*rs));
+	sa_set_str(&rs->addr, "127.0.0.1", 0);
+
+	if (cert) {
+		re_snprintf(path, sizeof(path), "%s/%s", test_datapath(),
+			    cert);
+		err = https_listen(&rs->sock, &rs->addr, path,
+				   redir_srv_req_handler, rs);
+	}
+	else {
+		err = http_listen(&rs->sock, &rs->addr,
+				  redir_srv_req_handler, rs);
+	}
+	if (err)
+		return err;
+
+	return tcp_sock_local_get(http_sock_tcp(rs->sock), &rs->addr);
+}
+
+
+static void redir_resp_handler(int err, const struct http_msg *msg,
+			       void *arg)
+{
+	struct redir_test *t = arg;
+
+	++t->n_response;
+	t->err = err;
+	if (msg) {
+		t->scode = msg->scode;
+		t->blen = mbuf_get_left(msg->mb);
+	}
+
+	re_cancel();
+}
+
+
+static int redir_data_handler(const uint8_t *buf, size_t size,
+			      const struct http_msg *msg, void *arg)
+{
+	struct redir_test *t = arg;
+	(void)buf;
+	(void)msg;
+
+	t->nstreamed += size;
+
+	return 0;
+}
+
+
+static size_t redir_bodyh(struct mbuf *mb, void *arg)
+{
+	struct redir_test *t = arg;
+
+	if (t->body_sent)
+		return 0;
+
+	t->body_sent = true;
+	return mbuf_write_str(mb, "abc") ? 0 : 3;
+}
+
+
+static void redir_test_free(struct redir_test *t)
+{
+	mem_deref(t->conn);
+	mem_deref(t->cli);
+	mem_deref(t->dnsc);
+	mem_deref(t->a.sock);
+	mem_deref(t->b.sock);
+	mem_deref(t->dns_srv);
+}
+
+
+/* Servers A and B with the certificates `cert_a` and `cert_b` (NULL for
+ * plain HTTP), the client trusting them, the reqconn with a data handler
+ * if `stream` */
+static int redir_test_alloc(struct redir_test *t, const char *cert_a,
+			    const char *cert_b, bool stream)
+{
+	char path[256];
+	int err;
+
+	memset(t, 0, sizeof(*t));
+
+	err = dns_server_alloc(&t->dns_srv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = redir_srv_listen(&t->a, cert_a);
+	TEST_ERR(err);
+
+	err = redir_srv_listen(&t->b, cert_b);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&t->dnsc, NULL, &t->dns_srv->addr, 1);
+	TEST_ERR(err);
+
+	err = http_client_alloc(&t->cli, t->dnsc);
+	TEST_ERR(err);
+
+	if (cert_a || cert_b) {
+		re_snprintf(path, sizeof(path), "%s/%s", test_datapath(),
+			    cert_a ? cert_a : cert_b);
+		err = http_client_add_ca(t->cli, path);
+		TEST_ERR(err);
+	}
+
+	err = http_reqconn_alloc(&t->conn, t->cli, redir_resp_handler,
+				 stream ? redir_data_handler : NULL, t);
+	TEST_ERR(err);
+
+ out:
+	return err;
+}
+
+
+/* Send the reqconn to `fmt` with the port of A and wait for the end; one
+ * call of the response handler */
+static int redir_test_send(struct redir_test *t, const char *fmt)
+{
+	char uri[128];
+	struct pl pl;
+	int err;
+
+	t->n_response = 0;
+	t->err = 0;
+	t->scode = 0;
+	t->blen = 0;
+	t->nstreamed = 0;
+	t->body_sent = false;
+
+	re_snprintf(uri, sizeof(uri), fmt, sa_port(&t->a.addr));
+	pl_set_str(&pl, uri);
+	err = http_reqconn_send(t->conn, &pl);
+	TEST_ERR(err);
+
+	err = re_main_timeout(1800);
+	TEST_ERR(err);
+
+	/* out of memory inside the client ends the request with ENOMEM */
+	if (t->err == ENOMEM) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	TEST_EQUALS(1, t->n_response);
+
+ out:
+	return err;
+}
+
+
+struct redir_case {
+	const char *met;
+	bool body;          /* a body in an mbuf, with a Content-Type */
+	bool bodyh;         /* a body from a body handler */
+	bool stream;        /* the response body goes to a data handler */
+	unsigned max;       /* http_reqconn_set_redirects() */
+	uint16_t scode;     /* of the redirect */
+	const char *loc;    /* Location, "%u" is A's port; NULL for none */
+	bool loop;          /* A redirects every request */
+	int exp_err;        /* what the response handler gets */
+	uint16_t exp_scode;
+	unsigned exp_req;   /* requests A sees */
+	const char *exp_met;   /* of the last request */
+	const char *exp_path;  /* of the last request */
+	bool exp_body;      /* the last request has the body */
+};
+
+
+/* A redirects to itself, then answers 200 with "ok" */
+static int test_http_redirect_one(const struct redir_case *rc)
+{
+	struct redir_test t;
+	const struct redir_req *last;
+	struct mbuf *body = NULL;
+	char fmt[160];
+	struct pl pl;
+	int err;
+
+	err = redir_test_alloc(&t, NULL, NULL, rc->stream);
+	TEST_ERR(err);
+
+	if (rc->loc)
+		re_snprintf(fmt, sizeof(fmt), "Location: %s\r\n"
+			    "Content-Length: 5\r\n\r\nxxxxx", rc->loc);
+	else
+		re_snprintf(fmt, sizeof(fmt),
+			    "Content-Length: 5\r\n\r\nxxxxx");
+
+	redir_srv_resp(&t.a, 0, rc->scode, fmt, &t.a);
+	if (!rc->loop)
+		redir_srv_resp(&t.a, 1, 200, "Content-Length: 2\r\n\r\nok",
+			       NULL);
+
+	err = http_reqconn_set_redirects(t.conn, rc->max);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, rc->met);
+	err = http_reqconn_set_method(t.conn, &pl);
+	TEST_ERR(err);
+
+	if (rc->body) {
+		body = mbuf_alloc(8);
+		if (!body) {
+			err = ENOMEM;
+			goto out;
+		}
+
+		err = mbuf_write_str(body, "abc");
+		TEST_ERR(err);
+
+		err = http_reqconn_set_body(t.conn, body);
+		TEST_ERR(err);
+
+		pl_set_str(&pl, "text/plain");
+		err = http_reqconn_set_ctype(t.conn, &pl);
+		TEST_ERR(err);
+	}
+
+	if (rc->bodyh) {
+		err = http_reqconn_set_req_bodyh(t.conn, redir_bodyh, 3);
+		TEST_ERR(err);
+	}
+
+	err = redir_test_send(&t, "http://127.0.0.1:%u/start");
+	TEST_ERR(err);
+
+	TEST_EQUALS(rc->exp_err, t.err);
+	TEST_EQUALS(rc->exp_scode, t.scode);
+	TEST_EQUALS(rc->exp_req, t.a.n_req);
+	TEST_EQUALS(0, t.b.n_req);
+
+	/* the 200's "ok"; nothing of the redirect's body */
+	if (rc->exp_scode == 200) {
+		size_t exp_blen = str_casecmp(rc->exp_met, "HEAD") ? 2 : 0;
+
+		TEST_EQUALS(exp_blen, rc->stream ? t.nstreamed : t.blen);
+	}
+
+	last = &t.a.req[t.a.n_req - 1];
+	if (rc->exp_met)
+		TEST_STRCMP(rc->exp_met, strlen(rc->exp_met),
+			    last->met, strlen(last->met));
+	if (rc->exp_path)
+		TEST_STRCMP(rc->exp_path, strlen(rc->exp_path),
+			    last->path, strlen(last->path));
+	if (rc->exp_met) {
+		TEST_EQUALS(rc->exp_body ? 3 : 0, last->blen);
+		TEST_EQUALS(rc->exp_body && rc->body, last->ctype);
+	}
+
+ out:
+	mem_deref(body);
+	redir_test_free(&t);
+
+	return err;
+}
+
+
+/* A request with credentials, a peer address and custom headers that A
+ * redirects to B, another origin: B sees none of them and its challenge
+ * is not answered. Then the reqconn's next request to A has them again. */
+static int test_http_redirect_xorigin(void)
+{
+	static const char *const hdrs[] = {
+		"Authorization: Custom x", "Proxy-Authorization: Basic eA==",
+		"Cookie: a=b", "cookie: c=d", "X-Keep: 1"
+	};
+	struct redir_test t;
+	struct pl pl, pass;
+	size_t i;
+	int err;
+
+	err = redir_test_alloc(&t, NULL, NULL, false);
+	TEST_ERR(err);
+
+	redir_srv_resp(&t.a, 0, 302, "Location: http://127.0.0.1:%u/b\r\n"
+		       "Content-Length: 0\r\n\r\n", &t.b);
+	redir_srv_resp(&t.a, 1, 200, "Content-Length: 0\r\n\r\n", NULL);
+	redir_srv_resp(&t.b, 0, 401, "WWW-Authenticate: Digest realm=\"r\", "
+		       "qop=\"auth\", nonce=\"abc\"\r\n"
+		       "Content-Length: 0\r\n\r\n", NULL);
+	redir_srv_resp(&t.b, 1, 200, "Content-Length: 0\r\n\r\n", NULL);
+
+	err = http_reqconn_set_redirects(t.conn, 3);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "Mufasa");
+	pl_set_str(&pass, "Circle Of Life");
+	err = http_reqconn_set_auth(t.conn, &pl, &pass);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "tok");
+	err = http_reqconn_set_bearer(t.conn, &pl);
+	TEST_ERR(err);
+
+	for (i = 0; i < RE_ARRAY_SIZE(hdrs); i++) {
+		pl_set_str(&pl, hdrs[i]);
+		err = http_reqconn_add_header(t.conn, &pl);
+		TEST_ERR(err);
+	}
+
+	/* the URI names port 1: only the peer address leads to A */
+	err = http_reqconn_set_peer(t.conn, &t.a.addr);
+	TEST_ERR(err);
+
+	err = redir_test_send(&t, "http://127.0.0.1:1/start");
+	TEST_ERR(err);
+
+	TEST_EQUALS(0, t.err);
+	TEST_EQUALS(401, t.scode);
+	TEST_EQUALS(1, t.a.n_req);
+	TEST_EQUALS(1, t.b.n_req);
+
+	/* A got everything */
+	TEST_ASSERT(!strncmp(t.a.req[0].auth, "Bearer tok", 10));
+	TEST_ASSERT(t.a.req[0].proxy_auth);
+	TEST_ASSERT(t.a.req[0].cookie);
+	TEST_ASSERT(t.a.req[0].keep);
+
+	/* B got none of it but X-Keep */
+	TEST_EQUALS(0, t.b.req[0].auth[0]);
+	TEST_ASSERT(!t.b.req[0].proxy_auth);
+	TEST_ASSERT(!t.b.req[0].cookie);
+	TEST_ASSERT(t.b.req[0].keep);
+	TEST_STRCMP("/b", 2, t.b.req[0].path, strlen(t.b.req[0].path));
+
+	/* the credentials were dropped for that chain only */
+	err = redir_test_send(&t, "http://127.0.0.1:1/again");
+	TEST_ERR(err);
+
+	TEST_EQUALS(0, t.err);
+	TEST_EQUALS(200, t.scode);
+	TEST_EQUALS(2, t.a.n_req);
+	TEST_ASSERT(!strncmp(t.a.req[1].auth, "Bearer tok", 10));
+	TEST_ASSERT(t.a.req[1].cookie);
+
+ out:
+	redir_test_free(&t);
+
+	return err;
+}
+
+
+/* A redirect at the same origin keeps the credentials and headers; a
+ * challenge after it is answered by the usual rules */
+static int test_http_redirect_same_origin(const char *challenge,
+					  uint16_t exp_scode,
+					  const char *exp_auth)
+{
+	struct redir_test t;
+	char fmt[160];
+	struct pl pl, pass;
+	int err;
+
+	err = redir_test_alloc(&t, NULL, NULL, false);
+	TEST_ERR(err);
+
+	re_snprintf(fmt, sizeof(fmt), "WWW-Authenticate: %s\r\n"
+		    "Content-Length: 0\r\n\r\n", challenge);
+
+	redir_srv_resp(&t.a, 0, 301, "Location: /next\r\n"
+		       "Content-Length: 0\r\n\r\n", NULL);
+	redir_srv_resp(&t.a, 1, 401, fmt, NULL);
+	redir_srv_resp(&t.a, 2, 200, "Content-Length: 0\r\n\r\n", NULL);
+
+	err = http_reqconn_set_redirects(t.conn, 1);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "Mufasa");
+	pl_set_str(&pass, "Circle Of Life");
+	err = http_reqconn_set_auth(t.conn, &pl, &pass);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "tok");
+	err = http_reqconn_set_bearer(t.conn, &pl);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "Cookie: a=b");
+	err = http_reqconn_add_header(t.conn, &pl);
+	TEST_ERR(err);
+
+	err = http_reqconn_set_peer(t.conn, &t.a.addr);
+	TEST_ERR(err);
+
+	err = redir_test_send(&t, "http://127.0.0.1:%u/start");
+	TEST_ERR(err);
+
+	TEST_EQUALS(0, t.err);
+	TEST_EQUALS(exp_scode, t.scode);
+	TEST_EQUALS(exp_auth ? 3 : 2, t.a.n_req);
+
+	TEST_ASSERT(!strncmp(t.a.req[1].auth, "Bearer tok", 10));
+	TEST_ASSERT(t.a.req[1].cookie);
+	TEST_STRCMP("/next", 5, t.a.req[1].path, strlen(t.a.req[1].path));
+
+	if (exp_auth)
+		TEST_ASSERT(!strncmp(t.a.req[2].auth, exp_auth,
+				     strlen(exp_auth)));
+
+ out:
+	redir_test_free(&t);
+
+	return err;
+}
+
+
+/* Redirects of the reqconn: the codes followed and the method and body
+ * after each, the forms of Location, the hop limit, bodies of followed
+ * redirects, and what changes when the origin does */
+int test_http_client_redirect(void)
+{
+	static const struct redir_case cases[] = {
+		/* off by default: the 302 goes to the handler */
+		{"GET", false, false, false, 0, 302, "/n", false,
+		 0, 302, 1, "GET", "/start", false},
+
+		/* the codes, and the method and body after them */
+		{"GET", false, false, false, 1, 301, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"GET", false, false, false, 1, 302, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"GET", false, false, false, 1, 303, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"GET", false, false, false, 1, 307, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"GET", false, false, false, 1, 308, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"POST", true, false, false, 1, 301, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"POST", true, false, false, 1, 302, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"POST", true, false, false, 1, 303, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"PUT", true, false, false, 1, 303, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+		{"POST", true, false, false, 1, 307, "/n", false,
+		 0, 200, 2, "POST", "/n", true},
+		{"PUT", true, false, false, 1, 308, "/n", false,
+		 0, 200, 2, "PUT", "/n", true},
+		{"HEAD", false, false, false, 1, 303, "/n", false,
+		 0, 200, 2, "HEAD", "/n", false},
+		{"HEAD", false, false, false, 1, 301, "/n", false,
+		 0, 200, 2, "HEAD", "/n", false},
+		/* a streamed request body cannot be sent again */
+		{"POST", false, true, false, 1, 307, "/n", false,
+		 0, 307, 1, "POST", "/start", true},
+		{"PUT", false, true, false, 1, 308, "/n", false,
+		 0, 308, 1, "PUT", "/start", true},
+		{"POST", false, true, false, 1, 303, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+
+		/* Location forms; the fragment is dropped */
+		{"GET", false, false, false, 1, 302,
+		 "http://127.0.0.1:%u/abs?q=1", false,
+		 0, 200, 2, "GET", "/abs?q=1", false},
+		{"GET", false, false, false, 1, 302,
+		 "http://127.0.0.1:%u/abs#frag", false,
+		 0, 200, 2, "GET", "/abs", false},
+		{"GET", false, false, false, 1, 302, "/n?q=1#frag", false,
+		 0, 200, 2, "GET", "/n?q=1", false},
+		{"GET", false, false, false, 1, 302, "n", false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+		{"GET", false, false, false, 1, 302, "../n", false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+		{"GET", false, false, false, 1, 302, "#frag", false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+		{"GET", false, false, false, 1, 302,
+		 "//127.0.0.1:%u/n", false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+		{"GET", false, false, false, 1, 302,
+		 "ftp://127.0.0.1:%u/n", false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+		{"GET", false, false, false, 1, 302,
+		 "http://u:p@127.0.0.1:%u/n", false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+		{"GET", false, false, false, 1, 302, "/a b", false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+		{"GET", false, false, false, 1, 302, "/a\x7f", false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+		{"GET", false, false, false, 1, 302, NULL, false,
+		 EBADMSG, 302, 1, NULL, NULL, false},
+
+		/* hop limit; more than 5 is 5 */
+		{"GET", false, false, false, 2, 302, "/loop", true,
+		 ELOOP, 302, 3, "GET", "/loop", false},
+		{"GET", false, false, false, 9, 307, "/loop", true,
+		 ELOOP, 307, 6, "GET", "/loop", false},
+
+		/* the redirect's body is not passed on, streamed or not */
+		{"GET", false, false, true, 1, 302, "/n", false,
+		 0, 200, 2, "GET", "/n", false},
+	};
+	size_t i;
+	int err = 0;
+
+	for (i = 0; i < RE_ARRAY_SIZE(cases); i++) {
+		err = test_http_redirect_one(&cases[i]);
+		if (err) {
+			DEBUG_WARNING("redirect case %zu failed (%m)\n", i,
+				      err);
+			return err;
+		}
+	}
+
+	err = test_http_redirect_xorigin();
+	if (err)
+		return err;
+
+	/* Digest is answered after the redirect ... */
+	err = test_http_redirect_same_origin(
+		"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\"", 200,
+		"Digest ");
+	if (err)
+		return err;
+
+	/* ... Basic over plain HTTP still is not */
+	return test_http_redirect_same_origin("Basic realm=\"r\"", 401,
+					      NULL);
+}
+
+
+#ifdef USE_TLS
+/* A to itself over https, reached by its peer address under a name its
+ * certificate does not carry: only the configured TLS name (the reqconn's
+ * if `reqconn`, else the client-wide one) verifies, for both requests */
+static int test_https_redirect_same_name(const char *cert, bool reqconn)
+{
+	struct redir_test t;
+	struct pl pl;
+	int err;
+
+	err = redir_test_alloc(&t, cert, NULL, false);
+	TEST_ERR(err);
+
+	redir_srv_resp(&t.a, 0, 302, "Location: /next\r\n"
+		       "Content-Length: 0\r\n\r\n", NULL);
+	redir_srv_resp(&t.a, 1, 200, "Content-Length: 2\r\n\r\nok", NULL);
+
+	err = http_reqconn_set_redirects(t.conn, 1);
+	TEST_ERR(err);
+
+	err = http_reqconn_set_peer(t.conn, &t.a.addr);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "retest.server.org");
+	if (reqconn)
+		err = http_reqconn_set_tls_hostname(t.conn, &pl);
+	else
+		err = http_client_set_tls_hostname(t.cli, &pl);
+	TEST_ERR(err);
+
+	err = redir_test_send(&t, "https://wrong.retest.org:%u/start");
+	TEST_ERR(err);
+
+	err = t.err;
+	TEST_ERR(err);
+	TEST_EQUALS(200, t.scode);
+	TEST_EQUALS(2, t.blen);
+	TEST_EQUALS(2, t.a.n_req);
+	TEST_STRCMP("/next", 5, t.a.req[1].path, strlen(t.a.req[1].path));
+
+ out:
+	redir_test_free(&t);
+
+	return err;
+}
+
+
+/* Redirects between http and https: from http to https the TLS name is
+ * the new host, not the reqconn's or the client's; at the same origin it
+ * is the configured name; from https to http never. Basic over https
+ * after a redirect at the same origin. */
+int test_https_client_redirect(void)
+{
+	/* names retest.server.org and 127.0.0.1 */
+	static const char cert[] = "sni/server-verifyhost.pem";
+	struct redir_test t;
+	struct pl pl, pass;
+	int err;
+
+	/* http A to https B */
+	err = redir_test_alloc(&t, NULL, cert, false);
+	TEST_ERR(err);
+
+	redir_srv_resp(&t.a, 0, 302, "Location: https://127.0.0.1:%u/b\r\n"
+		       "Content-Length: 0\r\n\r\n", &t.b);
+	redir_srv_resp(&t.b, 0, 200, "Content-Length: 2\r\n\r\nok", NULL);
+
+	err = http_reqconn_set_redirects(t.conn, 1);
+	TEST_ERR(err);
+
+	pl_set_str(&pl, "wrong.retest.org");
+	err = http_reqconn_set_tls_hostname(t.conn, &pl);
+	TEST_ERR(err);
+
+	err = http_client_set_tls_hostname(t.cli, &pl);
+	TEST_ERR(err);
+
+	err = redir_test_send(&t, "http://127.0.0.1:%u/start");
+	TEST_ERR(err);
+
+	err = t.err;
+	TEST_ERR(err);
+	TEST_EQUALS(200, t.scode);
+	TEST_EQUALS(2, t.blen);
+	TEST_EQUALS(1, t.a.n_req);
+	TEST_EQUALS(1, t.b.n_req);
+
+	redir_test_free(&t);
+	memset(&t, 0, sizeof(t));
+
+	/* same origin over https: the configured TLS name, client-wide or
+	 * the reqconn's, is checked again, not the URI host */
+	err = test_https_redirect_same_name(cert, false);
+	TEST_ERR(err);
+
+	err = test_https_redirect_same_name(cert, true);
+	TEST_ERR(err);
+
+	/* https A to http B: refused */
+	err = redir_test_alloc(&t, cert, NULL, false);
+	TEST_ERR(err);
+
+	redir_srv_resp(&t.a, 0, 302, "Location: http://127.0.0.1:%u/b\r\n"
+		       "Content-Length: 0\r\n\r\n", &t.b);
+	redir_srv_resp(&t.b, 0, 200, "Content-Length: 0\r\n\r\n", NULL);
+
+	err = http_reqconn_set_redirects(t.conn, 1);
+	TEST_ERR(err);
+
+	err = redir_test_send(&t, "https://127.0.0.1:%u/start");
+	TEST_ERR(err);
+
+	TEST_EQUALS(EPERM, t.err);
+	TEST_EQUALS(302, t.scode);
+	TEST_EQUALS(1, t.a.n_req);
+	TEST_EQUALS(0, t.b.n_req);
+
+	/* https A to itself, then Basic: answered over TLS */
+	redir_srv_resp(&t.a, 0, 302, "Location: /next\r\n"
+		       "Content-Length: 0\r\n\r\n", NULL);
+	redir_srv_resp(&t.a, 1, 401, "WWW-Authenticate: Basic realm=\"r\"\r\n"
+		       "Content-Length: 0\r\n\r\n", NULL);
+	redir_srv_resp(&t.a, 2, 200, "Content-Length: 0\r\n\r\n", NULL);
+	t.a.n_req = 0;
+
+	pl_set_str(&pl, "Aladdin");
+	pl_set_str(&pass, "open sesame");
+	err = http_reqconn_set_auth(t.conn, &pl, &pass);
+	TEST_ERR(err);
+
+	err = redir_test_send(&t, "https://127.0.0.1:%u/start");
+	TEST_ERR(err);
+
+	err = t.err;
+	TEST_ERR(err);
+	TEST_EQUALS(200, t.scode);
+	TEST_EQUALS(3, t.a.n_req);
+	TEST_STRCMP("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==", 34,
+		    t.a.req[2].auth, strlen(t.a.req[2].auth));
+
+ out:
+	redir_test_free(&t);
+
+	return err;
+}
+#endif
