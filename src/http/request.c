@@ -570,18 +570,131 @@ static int redirect_follow(struct http_reqconn *conn, uint16_t scode,
 }
 
 
+/* The strength of a Digest challenge by its algorithm: SHA-256 before
+ * MD5 (the default), 0 for an algorithm the client doesn't know */
+static int digest_rank(const struct httpauth_digest_chall *d)
+{
+	if (!pl_strcasecmp(&d->algorithm, "SHA-256") ||
+	    !pl_strcasecmp(&d->algorithm, "SHA-256-sess"))
+		return 3;
+
+	if (!pl_isset(&d->algorithm) ||
+	    !pl_strcasecmp(&d->algorithm, "MD5") ||
+	    !pl_strcasecmp(&d->algorithm, "MD5-sess"))
+		return 2;
+
+	return 0;
+}
+
+
+/* Can the client answer this Digest challenge? Asks
+ * httpauth_digest_response_full(), which knows its rules (qop,
+ * algorithm). Other errors (bad user name, out of memory) come back when
+ * the answer is made. */
+static bool digest_usable(const struct http_reqconn *conn,
+			  const struct httpauth_digest_chall *d)
+{
+	struct httpauth_digest_enc_resp *resp = NULL;
+	struct pl method;
+	int err;
+
+	pl_set_str(&method, req_met(conn));
+
+	err = httpauth_digest_response_full(&resp, d, &method, conn->path,
+			conn->user, conn->pass, "auth", NULL, NULL, false);
+	mem_deref(resp);
+
+	return err != EPROTONOSUPPORT;
+}
+
+
+/* The challenges of a 401 and the one to answer */
+struct auth_pick {
+	const struct http_reqconn *conn;
+	struct httpauth_digest_chall digest;  /* if rank >= 2 */
+	struct httpauth_basic *basic;         /* if rank == 1 */
+	int rank;          /* 3 SHA-256, 2 MD5, 1 Basic, 0 none yet */
+	bool refused;      /* a Digest challenge the client can't answer */
+	bool basic_seen;   /* a Basic challenge, answered or not */
+	int err;
+};
+
+
+static bool auth_pick_handler(const struct http_hdr *hdr, void *arg)
+{
+	struct auth_pick *ap = arg;
+	struct httpauth_digest_chall d;
+	struct httpauth_basic *basic;
+	int rank;
+
+	if (!httpauth_digest_challenge_decode(&d, &hdr->val)) {
+
+		/* an empty nonce is no challenge to answer */
+		if (!pl_isset(&d.nonce))
+			return false;
+
+		rank = digest_rank(&d);
+		if (!rank) {
+			ap->refused = true;
+			return false;
+		}
+
+		if (rank <= ap->rank)
+			return false;
+
+		if (!digest_usable(ap->conn, &d)) {
+			ap->refused = true;
+			return false;
+		}
+
+		ap->digest = d;
+		ap->rank = rank;
+		ap->basic = mem_deref(ap->basic);
+		return false;
+	}
+
+	if (ap->rank >= 1 || ap->basic_seen)
+		return false;
+
+	basic = httpauth_basic_alloc();
+	if (!basic) {
+		ap->err = ENOMEM;
+		return true;
+	}
+
+	if (httpauth_basic_decode(basic, &hdr->val)) {
+		mem_deref(basic);
+		return false;
+	}
+
+	ap->basic_seen = true;
+
+	/* Basic sends the password in the clear: not over plain HTTP
+	 * unless allowed */
+	if (!ap->conn->basic_plain && !uri_is_secure(ap->conn->uri)) {
+		mem_deref(basic);
+		return false;
+	}
+
+	ap->basic = basic;
+	ap->rank = 1;
+	return false;
+}
+
+
 static void resp_handler(int err, const struct http_msg *msg, void *arg)
 {
 	struct http_reqconn *conn = arg;
-	const struct http_hdr *hdr;
-	struct httpauth_digest_chall digest;
-	struct httpauth_basic *basic = NULL;
+	struct auth_pick ap;
 	struct pl auth, loc;
 	struct mbuf *abuf = NULL;
 	bool follow;
 
 	if (!conn)
 		return;
+
+	memset(&ap, 0, sizeof(ap));
+	ap.conn = conn;
 
 	if (!msg) {
 		DEBUG_INFO("no http_msg (%m)\n", err);
@@ -610,8 +723,7 @@ static void resp_handler(int err, const struct http_msg *msg, void *arg)
 	if (msg->scode != 401 || conn->xorigin)
 		goto disconnect;
 
-	hdr = http_msg_hdr(msg, HTTP_HDR_WWW_AUTHENTICATE);
-	if (!hdr)
+	if (!http_msg_hdr(msg, HTTP_HDR_WWW_AUTHENTICATE))
 		goto disconnect;
 
 	conn->retries++;
@@ -621,23 +733,22 @@ static void resp_handler(int err, const struct http_msg *msg, void *arg)
 		goto disconnect;
 	}
 
-	if (httpauth_digest_challenge_decode(&digest, &hdr->val)) {
-		/* It's not digest. Now try basic. */
-		basic = httpauth_basic_alloc();
-		if (!basic) {
-			err = ENOMEM;
-			goto disconnect;
-		}
+	/* Every WWW-Authenticate header: the strongest challenge the
+	 * client supports, Digest SHA-256, Digest MD5, then Basic */
+	(void)http_msg_hdr_apply(msg, true, HTTP_HDR_WWW_AUTHENTICATE,
+				 auth_pick_handler, &ap);
+	if (ap.err) {
+		err = ap.err;
+		goto disconnect;
+	}
 
-		if (httpauth_basic_decode(basic, &hdr->val)) {
-			err = EBADMSG;
-			goto disconnect;
-		}
-
-		/* Basic sends the password in the clear: not over plain
-		 * HTTP unless allowed. The 401 goes to the handler. */
-		if (!conn->basic_plain && !uri_is_secure(conn->uri))
-			goto disconnect;
+	/* None to answer: EAUTH if a Digest challenge could not be
+	 * answered, EBADMSG if no challenge was Digest or Basic; with
+	 * Basic not allowed over plain HTTP the 401 goes to the handler
+	 * as it is */
+	if (!ap.rank) {
+		err = ap.refused ? EAUTH : ap.basic_seen ? 0 : EBADMSG;
+		goto disconnect;
 	}
 
 	abuf = mbuf_alloc(1);
@@ -646,12 +757,10 @@ static void resp_handler(int err, const struct http_msg *msg, void *arg)
 		goto disconnect;
 	}
 
-	if (pl_isset(&digest.nonce))
-		err = make_digest_mb(abuf, &digest, conn);
-	else if (basic && pl_isset(&basic->realm))
-		err = make_basic_mb(abuf, conn);
+	if (ap.rank >= 2)
+		err = make_digest_mb(abuf, &ap.digest, conn);
 	else
-		err = EBADMSG;
+		err = make_basic_mb(abuf, conn);
 
 	if (err) {
 		DEBUG_WARNING("Authentication failed (%m)\n", err);
@@ -672,7 +781,7 @@ static void resp_handler(int err, const struct http_msg *msg, void *arg)
 
  out:
 	mem_deref(abuf);
-	mem_deref(basic);
+	mem_deref(ap.basic);
 	mem_deref(conn);
 }
 

@@ -2053,6 +2053,50 @@ int test_http_client_digest(void)
 		 "Mu\"fasa", EINVAL, 401, false, {NULL}, {NULL}},
 		{"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\"",
 		 "Mu\\fasa", EINVAL, 401, false, {NULL}, {NULL}},
+		/* several challenges: the strongest supported one */
+		{"Basic realm=\"b\"\r\n"
+		 "WWW-Authenticate: Digest realm=\"r\", nonce=\"abc\","
+		 " qop=\"auth\"", "Mufasa", 0, 200, false,
+		 {"Digest ", "algorithm=MD5"}, {NULL}},
+		{"Digest realm=\"r\", nonce=\"abc\", qop=\"auth\"\r\n"
+		 "WWW-Authenticate: Digest realm=\"r\", nonce=\"def\","
+		 " qop=\"auth\", algorithm=SHA-256\r\n"
+		 "WWW-Authenticate: Basic realm=\"b\"", "Mufasa", 0, 200,
+		 true, {"algorithm=SHA-256", "nonce=\"def\""}, {NULL}},
+		{"Digest realm=\"r\", nonce=\"abc\", qop=\"auth\","
+		 " algorithm=SHA-256-sess\r\n"
+		 "WWW-Authenticate: Digest realm=\"r\", nonce=\"def\","
+		 " qop=\"auth\"", "Mufasa", 0, 200,
+		 true, {"algorithm=SHA-256-sess", "nonce=\"abc\""}, {NULL}},
+		/* the stronger one cannot be answered: the next one */
+		{"Digest realm=\"r\", nonce=\"abc\", qop=\"auth-int\","
+		 " algorithm=SHA-256\r\n"
+		 "WWW-Authenticate: Digest realm=\"r\", nonce=\"def\","
+		 " qop=\"auth\"", "Mufasa", 0, 200, false,
+		 {"algorithm=MD5", "nonce=\"def\""}, {NULL}},
+		{"Digest realm=\"r\", nonce=\"abc\", qop=\"auth\","
+		 " algorithm=SHA-512-256\r\n"
+		 "WWW-Authenticate: Newauth realm=\"x\"\r\n"
+		 "WWW-Authenticate: Digest realm=\"r\", nonce=\"def\","
+		 " qop=\"auth\"", "Mufasa", 0, 200, false,
+		 {"algorithm=MD5", "nonce=\"def\""}, {NULL}},
+		/* an empty nonce is no challenge */
+		{"Digest realm=\"r\", nonce=\"\", qop=\"auth\"",
+		 "Mufasa", EBADMSG, 401, false, {NULL}, {NULL}},
+		{"Digest realm=\"r\", nonce=\"\", qop=\"auth\","
+		 " algorithm=SHA-256\r\n"
+		 "WWW-Authenticate: Digest realm=\"r\", nonce=\"def\","
+		 " qop=\"auth\"", "Mufasa", 0, 200, false,
+		 {"algorithm=MD5", "nonce=\"def\""}, {NULL}},
+		/* none of them: Basic is not answered over plain HTTP */
+		{"Basic realm=\"b\"\r\n"
+		 "WWW-Authenticate: Digest realm=\"r\", nonce=\"abc\","
+		 " qop=\"auth-int\"", "Mufasa", EAUTH, 401,
+		 false, {NULL}, {NULL}},
+		{"Newauth realm=\"x\"\r\n"
+		 "WWW-Authenticate: Digest realm=\"r\", nonce=\"abc\","
+		 " qop=\"auth\", algorithm=SHA-512-256", "Mufasa", EAUTH, 401,
+		 false, {NULL}, {NULL}},
 	};
 	size_t i;
 	int err = 0;
@@ -2277,6 +2321,13 @@ int test_http_client_basic(void)
 	static const char basic[] = "Basic realm=\"r\"";
 	static const char digest[] =
 		"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\"";
+	static const char basic_digest[] =
+		"Basic realm=\"r\"\r\n"
+		"WWW-Authenticate: Digest realm=\"r\", qop=\"auth\","
+		" nonce=\"abc\"";
+	static const char digest_basic[] =
+		"Digest realm=\"r\", qop=\"auth\", nonce=\"abc\"\r\n"
+		"WWW-Authenticate: Basic realm=\"r\"";
 	static const struct basic_case cases[] = {
 		/* not allowed: the 401 is delivered, no second request */
 		{"http://127.0.0.1", basic, 401, false, 1, 401, NULL},
@@ -2289,6 +2340,11 @@ int test_http_client_basic(void)
 		{"http://127.0.0.1", digest, 403, false, 1, 403, NULL},
 		/* Digest over plain HTTP is answered without the opt-in */
 		{"http://127.0.0.1", digest, 401, false, 2, 200, "Digest "},
+		/* Digest is preferred to Basic, in either order */
+		{"http://127.0.0.1", basic_digest, 401, true, 2, 200,
+		 "Digest "},
+		{"http://127.0.0.1", digest_basic, 401, true, 2, 200,
+		 "Digest "},
 	};
 	size_t i;
 	int err = 0;
