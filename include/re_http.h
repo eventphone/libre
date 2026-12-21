@@ -200,6 +200,7 @@ typedef void (http_req_h)(struct http_conn *conn, const struct http_msg *msg,
 			  void *arg);
 typedef enum re_https_verify_msg (https_verify_msg_h)(struct http_conn *conn,
 	const struct http_msg *msg, void *arg);
+typedef bool (http_conn_filter_h)(const struct sa *peer, void *arg);
 
 int http_listen_fd(struct http_sock **sockp, re_sock_t fd, http_req_h *reqh,
 		   void *arg);
@@ -210,6 +211,7 @@ int  https_listen(struct http_sock **sockp, const struct sa *laddr,
 int  https_set_verify_msgh(struct http_sock *sock,
 			   https_verify_msg_h *verifyh);
 void http_set_max_body_size(struct http_sock *sock, size_t limit);
+void http_set_conn_filter(struct http_sock *sock, http_conn_filter_h *filterh);
 struct tcp_sock *http_sock_tcp(struct http_sock *sock);
 struct tls *http_sock_tls(const struct http_sock *conn);
 const struct sa *http_conn_peer(const struct http_conn *conn);

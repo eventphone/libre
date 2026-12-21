@@ -138,12 +138,14 @@ static const struct test tests[] = {
 	TEST(test_http_request_addr),
 	TEST(test_http_uri_decode),
 	TEST(test_http_uri_encode),
+	TEST(test_http_server_filter),
 #ifdef USE_TLS
 	TEST(test_https_request_addr),
 	TEST(test_https_client_tls_name),
 	TEST(test_https_client_tls_reuse),
 	TEST(test_https_client_tls_change),
 	TEST(test_https_client_redirect),
+	TEST(test_https_server_filter),
 #endif
 #ifdef USE_TLS
 	TEST(test_https_loop),

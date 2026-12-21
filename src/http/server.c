@@ -31,6 +31,7 @@ struct http_sock {
 	struct tls *tls;
 	http_req_h *reqh;
 	https_verify_msg_h *verifyh;
+	http_conn_filter_h *filterh;
 	size_t max_body_size;
 	void *arg;
 };
@@ -337,6 +338,11 @@ static void connect_handler(const struct sa *peer, void *arg)
 	struct http_conn *conn;
 	int err;
 
+	if (sock->filterh && !sock->filterh(peer, sock->arg)) {
+		tcp_reject(sock->ts);
+		return;
+	}
+
 	conn = mem_zalloc(sizeof(*conn), conn_destructor);
 	if (!conn) {
 		err = ENOMEM;
@@ -539,6 +545,26 @@ void http_set_max_body_size(struct http_sock *sock, size_t limit)
 		return;
 
 	sock->max_body_size = limit;
+}
+
+
+/**
+ * Set a peer filter on an HTTP socket
+ *
+ * The filter is called with the peer address of each new connection,
+ * before it is accepted and before any TLS state exists. If it returns
+ * false, the connection is closed at once: there is no TLS handshake and
+ * no request handler call. The handler argument is the socket's own.
+ *
+ * @param sock    HTTP socket
+ * @param filterh Filter handler, NULL for none (the default)
+ */
+void http_set_conn_filter(struct http_sock *sock, http_conn_filter_h *filterh)
+{
+	if (!sock)
+		return;
+
+	sock->filterh = filterh;
 }
 
 

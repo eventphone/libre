@@ -3311,6 +3311,7 @@ struct tlsname_test {
 	struct sa peer;
 	unsigned n_req;
 	uint16_t scode;
+	bool refuse;      /* the connection filter refuses every peer */
 	int err;
 };
 
@@ -4440,5 +4441,289 @@ int test_https_client_redirect(void)
 	redir_test_free(&t);
 
 	return err;
+}
+#endif
+
+
+/* Server options: an http_listen() server and raw TCP clients that a test
+ * drives step by step, running the main loop with ka_wait() */
+struct opt_srv {
+	struct http_sock *sock;
+	struct sa addr;
+	unsigned n_req;
+	unsigned n_filter;
+	bool refuse;         /* the filter refuses every peer */
+};
+
+struct opt_cli {
+	struct tcp_conn *tc;
+	struct mbuf *mb_send;  /* sent once the connection is up */
+	char head[64];         /* the first octets received */
+	size_t nrecv;
+	bool closed;
+};
+
+
+static void opt_req_handler(struct http_conn *conn,
+			    const struct http_msg *msg, void *arg)
+{
+	struct opt_srv *s = arg;
+	(void)msg;
+
+	++s->n_req;
+	(void)http_reply(conn, 200, "OK", "Content-Length: 0\r\n\r\n");
+}
+
+
+static bool opt_filter(const struct sa *peer, void *arg)
+{
+	struct opt_srv *s = arg;
+	(void)peer;
+
+	++s->n_filter;
+
+	return !s->refuse;
+}
+
+
+static int opt_srv_listen(struct opt_srv *s, const char *cert)
+{
+	char path[256];
+	int err;
+
+	memset(s, 0, sizeof(*s));
+	sa_set_str(&s->addr, "127.0.0.1", 0);
+
+	if (cert) {
+		re_snprintf(path, sizeof(path), "%s/%s", test_datapath(),
+			    cert);
+		err = https_listen(&s->sock, &s->addr, path,
+				   opt_req_handler, s);
+	}
+	else {
+		err = http_listen(&s->sock, &s->addr, opt_req_handler, s);
+	}
+	if (err)
+		return err;
+
+	return tcp_sock_local_get(http_sock_tcp(s->sock), &s->addr);
+}
+
+
+static void opt_cli_destructor(void *arg)
+{
+	struct opt_cli *c = arg;
+
+	mem_deref(c->tc);
+	mem_deref(c->mb_send);
+}
+
+
+static void opt_cli_estab_handler(void *arg)
+{
+	struct opt_cli *c = arg;
+
+	if (c->mb_send && mbuf_get_left(c->mb_send))
+		(void)tcp_send(c->tc, c->mb_send);
+}
+
+
+static void opt_cli_recv_handler(struct mbuf *mb, void *arg)
+{
+	struct opt_cli *c = arg;
+	size_t n = mbuf_get_left(mb);
+
+	if (c->nrecv < sizeof(c->head) - 1)
+		memcpy(c->head + c->nrecv, mbuf_buf(mb),
+		       min(n, sizeof(c->head) - 1 - c->nrecv));
+
+	c->nrecv += n;
+}
+
+
+static void opt_cli_close_handler(int err, void *arg)
+{
+	struct opt_cli *c = arg;
+	(void)err;
+
+	c->closed = true;
+}
+
+
+/* Connect a raw client to `addr`; it sends `data` (if any) once the
+ * connection is up */
+static int opt_cli_alloc(struct opt_cli **cp, const struct sa *addr,
+			 const char *data)
+{
+	struct opt_cli *c;
+	int err;
+
+	c = mem_zalloc(sizeof(*c), opt_cli_destructor);
+	if (!c)
+		return ENOMEM;
+
+	if (data) {
+		c->mb_send = mbuf_alloc(strlen(data));
+		if (!c->mb_send) {
+			err = ENOMEM;
+			goto out;
+		}
+
+		err = mbuf_write_str(c->mb_send, data);
+		if (err)
+			goto out;
+
+		c->mb_send->pos = 0;
+	}
+
+	err = tcp_connect(&c->tc, addr, opt_cli_estab_handler,
+			  opt_cli_recv_handler, opt_cli_close_handler, c);
+
+ out:
+	if (err)
+		mem_deref(c);
+	else
+		*cp = c;
+
+	return err;
+}
+
+
+/* Did the client get a response starting with "HTTP/1.1 `scode` "? */
+static bool opt_cli_got(const struct opt_cli *c, uint16_t scode)
+{
+	char line[16];
+
+	re_snprintf(line, sizeof(line), "HTTP/1.1 %u ", scode);
+
+	return 0 == strncmp(c->head, line, strlen(line));
+}
+
+
+static const char opt_get[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+static const char opt_resp[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+
+
+/* Run the main loop until the client has received `n` octets or, with
+ * `n` 0, is closed; at most a second, which is quick normally and
+ * patient under valgrind or the sanitizers */
+static void opt_wait_for(const struct opt_cli *c, size_t n)
+{
+	uint32_t t;
+
+	for (t = 0; t < 1000; t += 10) {
+
+		if (n ? c->nrecv >= n : c->closed)
+			return;
+
+		ka_wait(10);
+	}
+}
+
+
+/* In the OOM run, a failed allocation in the server or a client shows
+ * only as another outcome: count it as the expected ENOMEM, so that the
+ * run still checks those paths for crashes and leaks */
+static int opt_oom(int err)
+{
+	return (err && test_mode == TEST_MEMORY) ? ENOMEM : err;
+}
+
+
+/* The filter runs before the connection is accepted: a refused peer is
+ * closed without a request handler call; an accepted one is served */
+int test_http_server_filter(void)
+{
+	struct opt_srv s;
+	struct opt_cli *c1 = NULL, *c2 = NULL;
+	int err;
+
+	err = opt_srv_listen(&s, NULL);
+	TEST_ERR(err);
+
+	http_set_conn_filter(NULL, opt_filter);
+	http_set_conn_filter(s.sock, opt_filter);
+
+	s.refuse = true;
+	err = opt_cli_alloc(&c1, &s.addr, opt_get);
+	TEST_ERR(err);
+
+	opt_wait_for(c1, 0);
+	TEST_ASSERT(c1->closed);
+	TEST_EQUALS(0, c1->nrecv);
+	TEST_EQUALS(1, s.n_filter);
+	TEST_EQUALS(0, s.n_req);
+
+	s.refuse = false;
+	err = opt_cli_alloc(&c2, &s.addr, opt_get);
+	TEST_ERR(err);
+
+	opt_wait_for(c2, strlen(opt_resp));
+	TEST_ASSERT(!c2->closed);
+	TEST_ASSERT(opt_cli_got(c2, 200));
+	TEST_EQUALS(2, s.n_filter);
+	TEST_EQUALS(1, s.n_req);
+
+ out:
+	mem_deref(c2);
+	mem_deref(c1);
+	mem_deref(s.sock);
+
+	return opt_oom(err);
+}
+
+
+#ifdef USE_TLS
+static bool tlsname_filter(const struct sa *peer, void *arg)
+{
+	struct tlsname_test *t = arg;
+	(void)peer;
+
+	return !t->refuse;
+}
+
+
+/* Over TLS, a refused peer costs no handshake: the client sees the close
+ * before any TLS record. An accepted peer is served as before. */
+int test_https_server_filter(void)
+{
+	/* a TLS 1.2 ClientHello record header and the first octets */
+	static const char hello[] = "\x16\x03\x01\x00\x30\x01\x00\x00\x2c";
+	struct tlsname_test t;
+	struct opt_cli *c = NULL;
+	int err;
+
+	err = tlsname_alloc(&t, "sni/server-verifyhost.pem");
+	if (err)
+		goto out;
+
+	http_set_conn_filter(t.sock, tlsname_filter);
+
+	t.refuse = true;
+	err = opt_cli_alloc(&c, &t.srv, hello);
+	TEST_ERR(err);
+
+	opt_wait_for(c, 0);
+	TEST_ASSERT(c->closed);
+	TEST_EQUALS(0, c->nrecv);
+
+	err = tlsname_get(&t, "127.0.0.1");
+	TEST_ERR(err);
+	TEST_ASSERT(t.err != 0);
+	TEST_EQUALS(0, t.n_req);
+
+	t.refuse = false;
+	err = tlsname_get(&t, "127.0.0.1");
+	TEST_ERR(err);
+	err = t.err;
+	TEST_ERR(err);
+	TEST_EQUALS(200, t.scode);
+	TEST_EQUALS(1, t.n_req);
+
+ out:
+	mem_deref(c);
+	tlsname_free(&t);
+
+	return opt_oom(err);
 }
 #endif
