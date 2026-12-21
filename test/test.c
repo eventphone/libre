@@ -307,6 +307,7 @@ static const struct test tests[] = {
 	TEST(test_tls_session_reuse_tls_v12),
 	TEST(test_tls_sni),
 	TEST(test_tls_sni_alt_name),
+	TEST(test_tls_set_groups),
 	TEST(test_tls_verify_server_ip),
 #endif
 	TEST(test_thread),

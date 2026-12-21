@@ -448,6 +448,7 @@ int test_tls_session_reuse_tls_v12(void);
 int test_tls_session_reuse(void);
 int test_tls_sni(void);
 int test_tls_sni_alt_name(void);
+int test_tls_set_groups(void);
 int test_tls_verify_server_ip(void);
 #endif
 

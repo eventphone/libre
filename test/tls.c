@@ -653,7 +653,8 @@ int test_tls_sni(void)
 
 
 static int sni_handshake(struct tls *srv_tls, struct tls *cli_tls,
-			 const char *sni, char *cn, size_t cn_sz)
+			 const char *sni, char *cn, size_t cn_sz,
+			 uint32_t timeout_ms)
 {
 	struct tls_test tt;
 	struct sa srv;
@@ -681,7 +682,7 @@ static int sni_handshake(struct tls *srv_tls, struct tls *cli_tls,
 	err = tls_set_verify_server(tt.sc_cli, sni);
 	TEST_ERR(err);
 
-	err = re_main_timeout(800);
+	err = re_main_timeout(timeout_ms);
 	TEST_ERR(err);
 
 	if (tt.err)
@@ -767,13 +768,13 @@ int test_tls_sni_alt_name(void)
 	TEST_ERR(err);
 
 	err = sni_handshake(srv_tls, cli_tls, "alt2.retest.org",
-			    cn, sizeof(cn));
+			    cn, sizeof(cn), 800);
 	TEST_ERR(err);
 	ASSERT_EQ(0, str_cmp("Mr Retest Alt Name", cn));
 
 	/* handshake: the server rejects an SNI without a match */
 	err = sni_handshake(srv_tls, cli_tls, "unknown.retest.org",
-			    cn, sizeof(cn));
+			    cn, sizeof(cn), 800);
 	ASSERT_TRUE(err != 0);
 	err = 0;
 
@@ -855,5 +856,96 @@ int test_tls_verify_server_ip(void)
 	mem_deref(tt.tc_srv);
 	mem_deref(tt.ts);
 
+	return err;
+}
+
+
+static int groups_handshake(const char *srv_groups, const char *cli_groups,
+			    uint32_t timeout_ms)
+{
+	struct tls *srv_tls = NULL, *cli_tls = NULL;
+	char cn[64];
+	int err;
+
+	err = tls_alloc(&srv_tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+	err = tls_set_certificate(srv_tls, test_certificate_ecdsa,
+				  strlen(test_certificate_ecdsa));
+	TEST_ERR(err);
+	err = tls_alloc(&cli_tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+
+	tls_disable_verify_server(cli_tls);
+
+	err = tls_set_groups(srv_tls, srv_groups);
+	TEST_ERR(err);
+	err = tls_set_groups(cli_tls, cli_groups);
+	TEST_ERR(err);
+
+	err = sni_handshake(srv_tls, cli_tls, "retest.org", cn, sizeof(cn),
+			    timeout_ms);
+
+ out:
+	mem_deref(cli_tls);
+	mem_deref(srv_tls);
+	return err;
+}
+
+
+int test_tls_set_groups(void)
+{
+	struct tls *tls = NULL;
+	bool hybrid;
+	uint64_t t0;
+	int err;
+
+	err = tls_alloc(&tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+
+	TEST_EQUALS(EINVAL, tls_set_groups(NULL, "P-256"));
+	TEST_EQUALS(EINVAL, tls_set_groups(tls, NULL));
+	TEST_EQUALS(ENOTSUP, tls_set_groups(tls, "nonsense"));
+	TEST_EQUALS(ENOTSUP, tls_set_groups(tls, "P-256:nonsense"));
+	TEST_EQUALS(0, tls_set_groups(tls, "X25519:P-256"));
+
+	/* OpenSSL < 3.5 or wolfSSL without ML-KEM refuse the hybrid: skip
+	 * the hybrid parts only */
+	err = tls_set_groups(tls, "X25519MLKEM768:X25519:P-256");
+	hybrid = (err == 0);
+	if (!hybrid) {
+		TEST_EQUALS(ENOTSUP, err);
+		(void)re_printf("no hybrid group in this TLS library, "
+				"skipping the hybrid checks\n");
+	}
+
+	/* OpenSSL takes an empty list, so libre refuses it for all libraries */
+	TEST_EQUALS(EINVAL, tls_set_groups(tls, ""));
+
+	/* a common group: the handshake completes */
+	err = groups_handshake("X25519:P-256", "P-256", 800);
+	TEST_ERR(err);
+
+	/* This shows that the hybrid list is accepted and that a handshake
+	 * succeeds with it, not that ML-KEM was negotiated: the negotiated
+	 * group cannot be read back through libre's API. */
+	if (hybrid) {
+		err = groups_handshake("X25519MLKEM768:X25519:P-256",
+				       "X25519MLKEM768:X25519:P-256", 800);
+		TEST_ERR(err);
+	}
+
+	/* No common group: the handshake must fail, and fail by the
+	 * handshake itself (the failed connection ends the main loop at
+	 * once), not by the 10 s timeout given to the helper. The first part
+	 * cannot tell the library's alert apart from other errors, so the
+	 * duration is what shows the failure came from the handshake. */
+	t0 = tmr_jiffies();
+	err = groups_handshake("X25519", "P-256", 10000);
+	TEST_ASSERT(err != 0);
+	TEST_ASSERT(tmr_jiffies() - t0 < 5000);
+	err = 0;
+
+ out:
+	mem_deref(tls);
 	return err;
 }

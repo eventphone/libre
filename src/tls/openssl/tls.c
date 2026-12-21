@@ -1290,6 +1290,41 @@ int tls_set_ciphers(struct tls *tls, const char *cipherv[], size_t count)
 
 
 /**
+ * Set the key exchange groups to offer or accept, in order of preference
+ *
+ * @param tls   TLS Context
+ * @param list  Colon-separated group names as SSL_CTX_set1_groups_list()
+ *              takes them, e.g. "X25519MLKEM768:X25519:P-256". OpenSSL
+ *              (3.5 and later) and wolfSSL's compatibility layer accept
+ *              these three names with the same spelling: "X25519MLKEM768"
+ *              is the hybrid of X25519 and ML-KEM-768 (wolfSSL: needs
+ *              ML-KEM and its default PQC hybrids), "P-256" is secp256r1.
+ *              Other wolfSSL names: "MLKEM768" or "ML_KEM_768",
+ *              "SecP256r1MLKEM768", "X448".
+ *
+ * Call it before any connection is created from this context: connections
+ * already created keep the groups they were created with.
+ *
+ * @return 0 if success, EINVAL for a NULL argument or an empty list (OpenSSL
+ *         takes an empty list, so it is refused here for all libraries),
+ *         ENOTSUP if the TLS library refuses the list (unknown name or no
+ *         usable group)
+ */
+int tls_set_groups(struct tls *tls, const char *list)
+{
+	if (!tls || !list || !*list)
+		return EINVAL;
+
+	if (!SSL_CTX_set1_groups_list(tls->ctx, list)) {
+		ERR_clear_error();
+		return ENOTSUP;
+	}
+
+	return 0;
+}
+
+
+/**
  * Enable verification of server certificate and hostname (SNI)
  *
  * @param tc   TLS Connection
