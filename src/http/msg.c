@@ -12,6 +12,7 @@
 #include <re_fmt.h>
 #include <re_msg.h>
 #include <re_http.h>
+#include "http.h"
 
 
 enum {
@@ -305,6 +306,16 @@ int http_msg_decode(struct http_msg **msgp, struct mbuf *mb, bool req)
 
 		case ' ':
 		case '\t':
+			/* No white space where the first header would
+			 * start (RFC 9112 2.2). Obs-fold, white space at
+			 * the start of a later line, is refused in a
+			 * request and read as white space in a response
+			 * (RFC 9112 5.2). */
+			if (!name.p || (req && lf)) {
+				err = EBADMSG;
+				goto out;
+			}
+
 			lf = 0; /* folding */
 			++ws;
 			break;
@@ -379,7 +390,8 @@ int http_msg_decode(struct http_msg **msgp, struct mbuf *mb, bool req)
 				}
 
 				name.l = MAX((int)(p - name.p - ws), 0);
-				if (!name.l) {
+				if (!name.l ||
+				    !http_is_token(name.p, name.l)) {
 					err = EBADMSG;
 					goto out;
 				}

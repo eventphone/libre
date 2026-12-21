@@ -166,6 +166,53 @@ static int test_http_decode_hdrs(bool req, const char *hdrs, int exp_err,
 }
 
 
+static int test_http_server_bad_request(const char *request);
+
+
+/* Header lines: none may start with white space before the first header
+ * (RFC 9112 2.2); obs-fold (RFC 9112 5.2) is refused in a request and
+ * read as white space in a response; a name must be a token */
+static int test_http_hdr_lines(void)
+{
+	static const struct {
+		const char *hdrs;
+		int req_err;
+		int resp_err;
+		unsigned clen;
+	} tab[] = {
+		{" Content-Length: 5\r\n",        EBADMSG, EBADMSG, 0},
+		{"\tContent-Length: 5\r\n",       EBADMSG, EBADMSG, 0},
+		{"Host: x\r\n Content-Length: 5\r\n", EBADMSG, 0, 0},
+		{"Content-Length:\r\n 5\r\n",     EBADMSG, 0, 5},
+		{"Content Length: 5\r\n",          EBADMSG, EBADMSG, 0},
+		{"Content-Length\"x: 5\r\n",       EBADMSG, EBADMSG, 0},
+		{"X(y): 5\r\n",                    EBADMSG, EBADMSG, 0},
+		{"X-y_z.1!: 5\r\nContent-Length: 2\r\n", 0, 0, 2},
+	};
+	size_t i;
+	int err = 0;
+
+	for (i = 0; i < RE_ARRAY_SIZE(tab) && !err; i++) {
+		err = test_http_decode_hdrs(true, tab[i].hdrs, tab[i].req_err,
+					    tab[i].clen);
+		if (!err)
+			err = test_http_decode_hdrs(false, tab[i].hdrs,
+						    tab[i].resp_err,
+						    tab[i].clen);
+	}
+
+	if (err)
+		return err;
+
+	/* the server closes the connection */
+	return test_http_server_bad_request(
+		"POST /x HTTP/1.1\r\n"
+		" Content-Length: 3\r\n"
+		"\r\n"
+		"abc");
+}
+
+
 /* A header whose name has the hash ID of Content-Length, Transfer-Encoding
  * or Connection is found by its name only, not by that ID */
 static int test_http_hdr_collision(void)
@@ -243,11 +290,10 @@ static int test_http_content_length(void)
 		 "Transfer-Encoding: Chunked\r\n",               EBADMSG, 0},
 		{"Transfer-Encoding: CHUNKED\r\n"
 		 "Content-Length: 5\r\n",                        EBADMSG, 0},
-		/* obs-fold: inside the value it is refused; before the
-		 * value it counts as white space (RFC 9112 5.2) */
+		/* obs-fold inside the value: refused (more in
+		 * test_http_hdr_lines()) */
 		{"Content-Length: 5\r\n 6\r\n",                EBADMSG, 0},
 		{"Content-Length: 5\r\n\t6\r\n",              EBADMSG, 0},
-		{"Content-Length:\r\n 5\r\n",                  0, 5},
 		/* no white space between name and colon (RFC 9112 5.1) */
 		{"Content-Length : 5\r\n",                       EBADMSG, 0},
 		{"Content-Length\t: 5\r\n",                     EBADMSG, 0},
@@ -532,6 +578,10 @@ int test_http(void)
 		goto out;
 
 	err = test_http_hdr_collision();
+	if (err)
+		goto out;
+
+	err = test_http_hdr_lines();
 	if (err)
 		goto out;
 
