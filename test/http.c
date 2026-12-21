@@ -4455,7 +4455,12 @@ struct opt_srv {
 	bool refuse;         /* the filter refuses every peer */
 	struct http_conn *held[2];  /* held requests' connections */
 	unsigned n_held;
+	uint16_t refuse_port; /* the filter refuses this client port */
+	int recheck_err;      /* the reply after a re-check */
 };
+
+/* path of a request whose handler refuses its own peer and re-checks */
+static const char opt_recheck[] = "/recheck";
 
 /* path of a request the server holds unanswered (in progress) */
 static const char opt_hold[] = "/hold";
@@ -4488,6 +4493,14 @@ static void opt_req_handler(struct http_conn *conn,
 	if (!pl_strcmp(&msg->path, opt_hold)) {
 		if (s->n_held < RE_ARRAY_SIZE(s->held))
 			s->held[s->n_held++] = mem_ref(conn);
+		return;
+	}
+
+	if (!pl_strcmp(&msg->path, opt_recheck)) {
+		s->refuse_port = sa_port(http_conn_peer(conn));
+		http_sock_recheck(s->sock);
+		s->recheck_err = http_reply(conn, 200, "OK",
+					    "Content-Length: 0\r\n\r\n");
 		return;
 	}
 
@@ -4525,11 +4538,10 @@ static void opt_srv_free(struct opt_srv *s)
 static bool opt_filter(const struct sa *peer, void *arg)
 {
 	struct opt_srv *s = arg;
-	(void)peer;
 
 	++s->n_filter;
 
-	return !s->refuse;
+	return !s->refuse && sa_port(peer) != s->refuse_port;
 }
 
 
@@ -5158,6 +5170,68 @@ int test_http_server_header_size(void)
 	for (i = 0; i < RE_ARRAY_SIZE(c); i++)
 		mem_deref(c[i]);
 	mem_deref(s.sock);
+
+	return opt_oom(err);
+}
+
+
+/* After the filter's state changed, a re-check closes the connections it
+ * refuses now and keeps the others, also when it runs in the request
+ * handler of a connection it closes */
+int test_http_server_recheck(void)
+{
+	struct opt_srv s;
+	struct opt_cli *c1 = NULL, *c2 = NULL, *c3 = NULL;
+	struct sa local;
+	int err;
+
+	err = opt_srv_listen(&s, NULL);
+	TEST_ERR(err);
+
+	http_set_conn_filter(s.sock, opt_filter);
+
+	err = opt_cli_alloc(&c1, &s.addr, opt_get);
+	TEST_ERR(err);
+	err = opt_cli_alloc(&c2, &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(c1, strlen(opt_resp));
+	opt_wait_for(c2, strlen(opt_resp));
+	TEST_ASSERT(opt_cli_got(c1, 200));
+	TEST_ASSERT(opt_cli_got(c2, 200));
+
+	err = tcp_conn_local_get(c1->tc, &local);
+	TEST_ERR(err);
+	s.refuse_port = sa_port(&local);
+
+	http_sock_recheck(NULL);
+	http_sock_recheck(s.sock);
+	TEST_EQUALS(4, s.n_filter);
+
+	opt_wait_for(c1, 0);
+	TEST_ASSERT(c1->closed);
+	TEST_ASSERT(!c2->closed);
+
+	err = opt_cli_send(c2, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(c2, 2 * strlen(opt_resp));
+	TEST_EQUALS(2 * strlen(opt_resp), c2->nrecv);
+
+	/* c3's own request handler refuses c3 */
+	err = opt_cli_alloc(&c3, &s.addr,
+			    "GET /recheck HTTP/1.1\r\nHost: x\r\n\r\n");
+	TEST_ERR(err);
+	opt_wait_for(c3, 0);
+	TEST_ASSERT(c3->closed);
+	TEST_EQUALS(0, c3->nrecv);
+	TEST_EQUALS(ENOTCONN, s.recheck_err);
+	TEST_ASSERT(!c2->closed);
+	TEST_EQUALS(4, s.n_req);
+
+ out:
+	mem_deref(c3);
+	mem_deref(c2);
+	mem_deref(c1);
+	opt_srv_free(&s);
 
 	return opt_oom(err);
 }

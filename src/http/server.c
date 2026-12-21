@@ -696,6 +696,10 @@ void http_set_max_body_size(struct http_sock *sock, size_t limit)
  * false, the connection is closed at once: there is no TLS handshake and
  * no request handler call. The handler argument is the socket's own.
  *
+ * A filter whose answer depends on state that changes (such as the
+ * local subnet after a network change) needs http_sock_recheck() after
+ * each change, to close the open connections it refuses now.
+ *
  * @param sock    HTTP socket
  * @param filterh Filter handler, NULL for none (the default)
  */
@@ -750,6 +754,37 @@ void http_set_max_header_size(struct http_sock *sock, size_t limit)
 		return;
 
 	sock->max_hdr_size = limit;
+}
+
+
+/**
+ * Run the peer filter again on every open connection of an HTTP socket
+ *
+ * Connections the filter refuses now are closed: their TCP and TLS
+ * connections at once, the rest from the main loop, so this may be
+ * called from a request handler, also of a connection it closes.
+ *
+ * @param sock HTTP socket
+ */
+void http_sock_recheck(struct http_sock *sock)
+{
+	struct le *le;
+
+	if (!sock || !sock->filterh)
+		return;
+
+	for (le = sock->connl.head; le;) {
+
+		struct http_conn *conn = le->data;
+
+		le = le->next;
+
+		if (!conn->tc || sock->filterh(&conn->peer, sock->arg))
+			continue;
+
+		http_conn_close(conn);
+		tmr_start(&conn->tmr, 0, timeout_handler, conn);
+	}
 }
 
 

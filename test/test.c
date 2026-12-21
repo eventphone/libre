@@ -141,6 +141,7 @@ static const struct test tests[] = {
 	TEST(test_http_server_filter),
 	TEST(test_http_server_header_size),
 	TEST(test_http_server_max_conns),
+	TEST(test_http_server_recheck),
 	TEST(test_http_server_resp_timeout),
 	TEST(test_http_server_timeouts),
 #ifdef USE_TLS
