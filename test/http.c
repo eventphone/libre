@@ -4453,7 +4453,12 @@ struct opt_srv {
 	unsigned n_req;
 	unsigned n_filter;
 	bool refuse;         /* the filter refuses every peer */
+	struct http_conn *held[2];  /* held requests' connections */
+	unsigned n_held;
 };
+
+/* path of a request the server holds unanswered (in progress) */
+static const char opt_hold[] = "/hold";
 
 struct opt_cli {
 	struct tcp_conn *tc;
@@ -4468,10 +4473,28 @@ static void opt_req_handler(struct http_conn *conn,
 			    const struct http_msg *msg, void *arg)
 {
 	struct opt_srv *s = arg;
-	(void)msg;
 
 	++s->n_req;
+
+	if (!pl_strcmp(&msg->path, opt_hold)) {
+		if (s->n_held < RE_ARRAY_SIZE(s->held))
+			s->held[s->n_held++] = mem_ref(conn);
+		return;
+	}
+
 	(void)http_reply(conn, 200, "OK", "Content-Length: 0\r\n\r\n");
+}
+
+
+static void opt_srv_free(struct opt_srv *s)
+{
+	unsigned i;
+
+	for (i = 0; i < s->n_held; i++)
+		mem_deref(s->held[i]);
+
+	s->sock = mem_deref(s->sock);
+	s->n_held = 0;
 }
 
 
@@ -4586,6 +4609,19 @@ static int opt_cli_alloc(struct opt_cli **cp, const struct sa *addr,
 		*cp = c;
 
 	return err;
+}
+
+
+/* Send `data` on an established client connection */
+static int opt_cli_send(struct opt_cli *c, const char *data)
+{
+	struct mbuf mb;
+
+	mb.buf  = (uint8_t *)data;
+	mb.pos  = 0;
+	mb.end  = mb.size = strlen(data);
+
+	return tcp_send(c->tc, &mb);
 }
 
 
@@ -4727,3 +4763,127 @@ int test_https_server_filter(void)
 	return opt_oom(err);
 }
 #endif
+
+
+/* With a limit of two connections: a third client takes the place of the
+ * connection idle longest; if both are busy it is refused, and accepted
+ * once one of them has closed */
+int test_http_server_max_conns(void)
+{
+	static const char two_held[] =
+		"GET /hold HTTP/1.1\r\nHost: x\r\n\r\n"
+		"GET /hold HTTP/1.1\r\nHost: x\r\n\r\n";
+	struct opt_srv s;
+	struct opt_cli *c[9] = {NULL};
+	size_t i;
+	int err;
+
+	err = opt_srv_listen(&s, NULL);
+	TEST_ERR(err);
+
+	http_set_max_conns(NULL, 2);
+	http_set_max_conns(s.sock, 2);
+
+	/* two idle kept-alive connections; c[0] is used last */
+	err = opt_cli_alloc(&c[0], &s.addr, opt_get);
+	TEST_ERR(err);
+	err = opt_cli_alloc(&c[1], &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(c[0], strlen(opt_resp));
+	opt_wait_for(c[1], strlen(opt_resp));
+	err = opt_cli_send(c[0], opt_get);
+	TEST_ERR(err);
+	opt_wait_for(c[0], 2 * strlen(opt_resp));
+	TEST_EQUALS(2 * strlen(opt_resp), c[0]->nrecv);
+	TEST_EQUALS(strlen(opt_resp), c[1]->nrecv);
+
+	/* c[2] is served, c[1] closed to make room */
+	err = opt_cli_alloc(&c[2], &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(c[2], strlen(opt_resp));
+	opt_wait_for(c[1], 0);
+	TEST_ASSERT(opt_cli_got(c[2], 200));
+	TEST_ASSERT(!c[2]->closed);
+	TEST_ASSERT(c[1]->closed);
+	TEST_ASSERT(!c[0]->closed);
+	TEST_EQUALS(4, s.n_req);
+
+	opt_srv_free(&s);
+	for (i = 0; i < RE_ARRAY_SIZE(c); i++)
+		c[i] = mem_deref(c[i]);
+
+	err = opt_srv_listen(&s, NULL);
+	TEST_ERR(err);
+
+	http_set_max_conns(s.sock, 2);
+
+	/* two busy connections: half a request, and a request without an
+	 * answer yet */
+	err = opt_cli_alloc(&c[3], &s.addr, "GET / HT");
+	TEST_ERR(err);
+	err = opt_cli_alloc(&c[4], &s.addr,
+			    "GET /hold HTTP/1.1\r\nHost: x\r\n\r\n");
+	TEST_ERR(err);
+	for (i = 0; i < 100 && s.n_req < 1; i++)
+		ka_wait(10);
+	ka_wait(20);
+	TEST_EQUALS(1, s.n_req);
+
+	err = opt_cli_alloc(&c[5], &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(c[5], 0);
+	TEST_ASSERT(c[5]->closed);
+	TEST_EQUALS(0, c[5]->nrecv);
+	TEST_ASSERT(!c[3]->closed);
+	TEST_ASSERT(!c[4]->closed);
+
+	/* c[3] goes away: room for c[6] */
+	c[3] = mem_deref(c[3]);
+	ka_wait(50);
+	err = opt_cli_alloc(&c[6], &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(c[6], strlen(opt_resp));
+	TEST_ASSERT(opt_cli_got(c[6], 200));
+	TEST_ASSERT(!c[6]->closed);
+	TEST_EQUALS(2, s.n_req);
+
+	opt_srv_free(&s);
+	for (i = 0; i < RE_ARRAY_SIZE(c); i++)
+		c[i] = mem_deref(c[i]);
+
+	err = opt_srv_listen(&s, NULL);
+	TEST_ERR(err);
+
+	http_set_max_conns(s.sock, 1);
+
+	/* two pipelined requests wait for their replies: after the first
+	 * reply the connection is still busy, and a new client is
+	 * refused */
+	err = opt_cli_alloc(&c[7], &s.addr, two_held);
+	TEST_ERR(err);
+	for (i = 0; i < 100 && s.n_held < 2; i++)
+		ka_wait(10);
+	TEST_EQUALS(2, s.n_held);
+
+	err = http_reply(s.held[0], 200, "OK", "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+	opt_wait_for(c[7], strlen(opt_resp));
+
+	err = opt_cli_alloc(&c[8], &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(c[8], 0);
+	TEST_ASSERT(c[8]->closed);
+	TEST_ASSERT(!c[7]->closed);
+
+	err = http_reply(s.held[1], 200, "OK", "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+	opt_wait_for(c[7], 2 * strlen(opt_resp));
+	TEST_EQUALS(2 * strlen(opt_resp), c[7]->nrecv);
+
+ out:
+	opt_srv_free(&s);
+	for (i = 0; i < RE_ARRAY_SIZE(c); i++)
+		mem_deref(c[i]);
+
+	return opt_oom(err);
+}

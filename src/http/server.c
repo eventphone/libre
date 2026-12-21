@@ -33,6 +33,7 @@ struct http_sock {
 	https_verify_msg_h *verifyh;
 	http_conn_filter_h *filterh;
 	size_t max_body_size;
+	uint32_t max_conns;
 	void *arg;
 };
 
@@ -45,6 +46,8 @@ struct http_conn {
 	struct tls_conn *sc;
 	struct mbuf *mb;
 	struct http_verify_msg_d *verify_msg_d;
+	bool ka;           /* a request was read: kept alive       */
+	unsigned pending;  /* requests waiting for their reply     */
 };
 
 
@@ -101,6 +104,48 @@ static void timeout_handler(void *arg)
 
 	conn_close(conn);
 	mem_deref(conn);
+}
+
+
+/* Idle: kept alive, with no request in progress (none being read, none
+ * waiting for its reply, no reply still in the send queue) */
+static bool conn_idle(const struct http_conn *conn)
+{
+	return conn->tc && conn->ka && !conn->pending && !conn->mb &&
+		!conn->verify_msg_d && !tcp_conn_txqsz(conn->tc);
+}
+
+
+/* Make room for a new connection under the limit: close the connections
+ * idle longest (the list is in order of the last request) as needed.
+ * False if there are too many busy connections. */
+static bool sock_make_room(struct http_sock *sock)
+{
+	struct le *le;
+	uint32_t n = 0;
+
+	LIST_FOREACH(&sock->connl, le) {
+		const struct http_conn *conn = le->data;
+
+		if (conn->tc)
+			++n;
+	}
+
+	for (le = sock->connl.head; le && n >= sock->max_conns;) {
+
+		struct http_conn *conn = le->data;
+
+		le = le->next;
+
+		if (!conn_idle(conn))
+			continue;
+
+		conn_close(conn);
+		mem_deref(conn);
+		--n;
+	}
+
+	return n < sock->max_conns;
 }
 
 
@@ -297,6 +342,12 @@ static void recv_handler(struct mbuf *mb, void *arg)
 			conn->mb = mem_deref(conn->mb);
 		}
 
+		/* the list stays in order of the last request */
+		list_unlink(&conn->le);
+		list_append(&conn->sock->connl, &conn->le, conn);
+		conn->ka = true;
+		++conn->pending;
+
 #ifdef HAVE_TLS1_3_POST_HANDSHAKE_AUTH
 		if (verify_msg(conn, msg) == HTTPS_MSG_OK) {
 			conn->sock->reqh(conn, msg, conn->sock->arg);
@@ -339,6 +390,11 @@ static void connect_handler(const struct sa *peer, void *arg)
 	int err;
 
 	if (sock->filterh && !sock->filterh(peer, sock->arg)) {
+		tcp_reject(sock->ts);
+		return;
+	}
+
+	if (sock->max_conns && !sock_make_room(sock)) {
 		tcp_reject(sock->ts);
 		return;
 	}
@@ -569,6 +625,30 @@ void http_set_conn_filter(struct http_sock *sock, http_conn_filter_h *filterh)
 
 
 /**
+ * Set the maximum number of open connections of an HTTP socket
+ *
+ * A new connection (one the filter, if any, let pass) that arrives while
+ * `n` connections are open takes the place of the connection idle
+ * longest: kept alive after a request, with no request being read, none
+ * waiting for its reply (sent with http_reply(), http_creply() or
+ * http_ereply()) and no reply left in the send queue. Only if all `n`
+ * are busy (a new connection before its first request counts as busy) is
+ * the new one closed. The idle eviction keeps `n` idle
+ * keep-alive connections from locking out every other client.
+ *
+ * @param sock HTTP socket
+ * @param n    Maximum number of connections, 0 for no limit (the default)
+ */
+void http_set_max_conns(struct http_sock *sock, uint32_t n)
+{
+	if (!sock)
+		return;
+
+	sock->max_conns = n;
+}
+
+
+/**
  * Get the TCP socket of an HTTP socket
  *
  * @param sock HTTP socket
@@ -688,6 +768,9 @@ static int http_vreply(struct http_conn *conn, uint16_t scode,
 	err = tcp_send(conn->tc, mb);
 	if (err)
 		goto out;
+
+	if (conn->pending)
+		--conn->pending;
 
  out:
 	mem_deref(mb);
