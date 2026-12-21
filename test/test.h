@@ -246,6 +246,8 @@ int test_http_uri_decode(void);
 int test_http_uri_encode(void);
 int test_http_server_filter(void);
 int test_http_server_max_conns(void);
+int test_http_server_timeouts(void);
+int test_http_server_resp_timeout(void);
 #ifdef USE_TLS
 int test_https_request_addr(void);
 int test_https_client_tls_name(void);

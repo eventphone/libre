@@ -4460,9 +4460,18 @@ struct opt_srv {
 /* path of a request the server holds unanswered (in progress) */
 static const char opt_hold[] = "/hold";
 
+/* path of a request the server answers with OPT_BIG_SIZE octets of body */
+static const char opt_big[] = "/big";
+
+enum {
+	OPT_BIG_SIZE = 16 * 1024 * 1024,
+};
+
 struct opt_cli {
 	struct tcp_conn *tc;
 	struct mbuf *mb_send;  /* sent once the connection is up */
+	struct tmr tmr;
+	const char *trickle;   /* sent one octet at a time */
 	char head[64];         /* the first octets received */
 	size_t nrecv;
 	bool closed;
@@ -4479,6 +4488,21 @@ static void opt_req_handler(struct http_conn *conn,
 	if (!pl_strcmp(&msg->path, opt_hold)) {
 		if (s->n_held < RE_ARRAY_SIZE(s->held))
 			s->held[s->n_held++] = mem_ref(conn);
+		return;
+	}
+
+	if (!pl_strcmp(&msg->path, opt_big)) {
+		/* more than the socket buffers of both ends take */
+		uint8_t *body = mem_zalloc(OPT_BIG_SIZE, NULL);
+		if (!body)
+			return;
+
+		tcp_conn_txqsz_set(http_conn_tcp(conn), 2 * OPT_BIG_SIZE);
+		(void)http_reply(conn, 200, "OK",
+				 "Content-Length: %zu\r\n\r\n%b",
+				 (size_t)OPT_BIG_SIZE, body,
+				 (size_t)OPT_BIG_SIZE);
+		mem_deref(body);
 		return;
 	}
 
@@ -4537,6 +4561,7 @@ static void opt_cli_destructor(void *arg)
 {
 	struct opt_cli *c = arg;
 
+	tmr_cancel(&c->tmr);
 	mem_deref(c->tc);
 	mem_deref(c->mb_send);
 }
@@ -4622,6 +4647,31 @@ static int opt_cli_send(struct opt_cli *c, const char *data)
 	mb.end  = mb.size = strlen(data);
 
 	return tcp_send(c->tc, &mb);
+}
+
+
+static void opt_cli_trickle_handler(void *arg)
+{
+	struct opt_cli *c = arg;
+	struct mbuf mb;
+
+	if (c->closed || !*c->trickle)
+		return;
+
+	mb.buf  = (uint8_t *)c->trickle++;
+	mb.pos  = 0;
+	mb.end  = mb.size = 1;
+
+	(void)tcp_send(c->tc, &mb);
+	tmr_start(&c->tmr, 20, opt_cli_trickle_handler, c);
+}
+
+
+/* Send `data` one octet every 20 ms */
+static void opt_cli_trickle(struct opt_cli *c, const char *data)
+{
+	c->trickle = data;
+	tmr_start(&c->tmr, 20, opt_cli_trickle_handler, c);
 }
 
 
@@ -4884,6 +4934,149 @@ int test_http_server_max_conns(void)
 	opt_srv_free(&s);
 	for (i = 0; i < RE_ARRAY_SIZE(c); i++)
 		mem_deref(c[i]);
+
+	return opt_oom(err);
+}
+
+
+/* req_ms runs from accept (or the first octet of a later request) to the
+ * end of the headers, and octets trickling in don't restart it; the first
+ * request's body must arrive within it too; idle_ms closes a kept-alive
+ * connection with no request in progress */
+int test_http_server_timeouts(void)
+{
+	static const char slow[] =
+		"GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		"aa HTTP/1.1\r\n\r\n";
+	struct opt_srv s1, s2;
+	struct opt_cli *a = NULL, *b = NULL, *c = NULL, *d = NULL, *e = NULL;
+	struct opt_cli *f = NULL;
+	int err;
+
+	memset(&s2, 0, sizeof(s2));
+
+	err = opt_srv_listen(&s1, NULL);
+	TEST_ERR(err);
+	err = opt_srv_listen(&s2, NULL);
+	TEST_ERR(err);
+
+	http_set_timeouts(NULL, 200, 0, 800);
+	http_set_timeouts(s1.sock, 200, 0, 800);
+	http_set_timeouts(s2.sock, 200, 0, 3000);
+
+	/* a: half a request line; b: trickles; c: idle after a request;
+	 * d: half a second request after a pause longer than req_ms; e: the
+	 * first request's body stops short; f: trickles a second request */
+	err = opt_cli_alloc(&a, &s1.addr, "GET / HT");
+	TEST_ERR(err);
+	err = opt_cli_alloc(&b, &s1.addr, NULL);
+	TEST_ERR(err);
+	err = opt_cli_alloc(&c, &s1.addr, opt_get);
+	TEST_ERR(err);
+	err = opt_cli_alloc(&d, &s2.addr, opt_get);
+	TEST_ERR(err);
+	err = opt_cli_alloc(&e, &s1.addr, "POST / HTTP/1.1\r\n"
+			    "Content-Length: 10\r\n\r\nabc");
+	TEST_ERR(err);
+	err = opt_cli_alloc(&f, &s2.addr, opt_get);
+	TEST_ERR(err);
+	opt_cli_trickle(b, slow);
+
+	/* margins of 100 ms or more around each timeout */
+	ka_wait(100);
+	TEST_ASSERT(!a->closed);
+	TEST_ASSERT(!b->closed);
+	TEST_ASSERT(!e->closed);
+	TEST_ASSERT(opt_cli_got(c, 200));
+	TEST_ASSERT(opt_cli_got(d, 200));
+	TEST_ASSERT(opt_cli_got(f, 200));
+
+	ka_wait(400);
+	TEST_ASSERT(a->closed);
+	TEST_ASSERT(b->closed);
+	TEST_ASSERT(e->closed);
+	TEST_ASSERT(*b->trickle);
+	TEST_ASSERT(!c->closed);
+	TEST_ASSERT(!d->closed);
+	TEST_ASSERT(!f->closed);
+	TEST_EQUALS(0, a->nrecv);
+	TEST_EQUALS(0, b->nrecv);
+
+	err = opt_cli_send(d, "GET / HT");
+	TEST_ERR(err);
+	opt_cli_trickle(f, slow);
+
+	ka_wait(100);
+	TEST_ASSERT(!c->closed);
+	TEST_ASSERT(!d->closed);
+	TEST_ASSERT(!f->closed);
+
+	/* c: idle_ms after its request; d and f: req_ms after their second
+	 * request's first octet, long before their idle_ms */
+	ka_wait(550);
+	TEST_ASSERT(c->closed);
+	TEST_ASSERT(d->closed);
+	TEST_ASSERT(f->closed);
+	TEST_ASSERT(*f->trickle);
+	TEST_EQUALS(1, s1.n_req);
+	TEST_EQUALS(2, s2.n_req);
+
+ out:
+	mem_deref(f);
+	mem_deref(e);
+	mem_deref(d);
+	mem_deref(c);
+	mem_deref(b);
+	mem_deref(a);
+	mem_deref(s2.sock);
+	mem_deref(s1.sock);
+
+	return opt_oom(err);
+}
+
+
+/* resp_ms: a client that reads a large response too slowly is closed; a
+ * client that reads it at once is not */
+int test_http_server_resp_timeout(void)
+{
+	static const char big[] = "GET /big HTTP/1.1\r\nHost: x\r\n\r\n";
+	struct opt_srv s;
+	struct opt_cli *slow = NULL, *fast = NULL;
+	unsigned i;
+	int err;
+
+	err = opt_srv_listen(&s, NULL);
+	TEST_ERR(err);
+
+	http_set_timeouts(s.sock, 10000, 800, 600000);
+
+	err = opt_cli_alloc(&slow, &s.addr, big);
+	TEST_ERR(err);
+	err = opt_cli_alloc(&fast, &s.addr, big);
+	TEST_ERR(err);
+
+	/* one octet per read */
+	tcp_conn_rxsz_set(slow->tc, 1);
+
+	/* then reads at full speed what the socket buffers still hold: the
+	 * server has closed the connection */
+	ka_wait(1200);
+	tcp_conn_rxsz_set(slow->tc, 8192);
+	opt_wait_for(slow, 0);
+	TEST_ASSERT(slow->closed);
+	TEST_ASSERT(slow->nrecv < OPT_BIG_SIZE);
+	/* the fast client may still be reading under heavy load */
+	for (i = 0; i < 5 && fast->nrecv <= OPT_BIG_SIZE; i++)
+		opt_wait_for(fast, OPT_BIG_SIZE + 1);
+	TEST_ASSERT(!fast->closed);
+	TEST_ASSERT(opt_cli_got(fast, 200));
+	TEST_ASSERT(fast->nrecv > OPT_BIG_SIZE);
+	TEST_EQUALS(2, s.n_req);
+
+ out:
+	mem_deref(fast);
+	mem_deref(slow);
+	mem_deref(s.sock);
 
 	return opt_oom(err);
 }

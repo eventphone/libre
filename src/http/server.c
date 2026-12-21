@@ -34,12 +34,16 @@ struct http_sock {
 	http_conn_filter_h *filterh;
 	size_t max_body_size;
 	uint32_t max_conns;
+	uint32_t req_ms;
+	uint32_t resp_ms;
+	uint32_t idle_ms;
 	void *arg;
 };
 
 struct http_conn {
 	struct le le;
 	struct tmr tmr;
+	struct tmr rtmr;   /* response deadline */
 	struct sa peer;
 	struct http_sock *sock;
 	struct tcp_conn *tc;
@@ -48,6 +52,7 @@ struct http_conn {
 	struct http_verify_msg_d *verify_msg_d;
 	bool ka;           /* a request was read: kept alive       */
 	unsigned pending;  /* requests waiting for their reply     */
+	bool body;         /* headers read, body not complete      */
 };
 
 
@@ -80,6 +85,7 @@ static void conn_destructor(void *arg)
 
 	list_unlink(&conn->le);
 	tmr_cancel(&conn->tmr);
+	tmr_cancel(&conn->rtmr);
 	mem_deref(conn->verify_msg_d);
 	mem_deref(conn->sc);
 	mem_deref(conn->tc);
@@ -91,6 +97,7 @@ static void conn_close(struct http_conn *conn)
 {
 	list_unlink(&conn->le);
 	tmr_cancel(&conn->tmr);
+	tmr_cancel(&conn->rtmr);
 	conn->verify_msg_d = mem_deref(conn->verify_msg_d);
 	conn->sc = mem_deref(conn->sc);
 	conn->tc = mem_deref(conn->tc);
@@ -101,6 +108,30 @@ static void conn_close(struct http_conn *conn)
 static void timeout_handler(void *arg)
 {
 	struct http_conn *conn = arg;
+
+	conn_close(conn);
+	mem_deref(conn);
+}
+
+
+/* Start the connection timer, or stop it for 0 (no timeout) */
+static void conn_tmr_start(struct http_conn *conn, uint32_t ms)
+{
+	if (ms)
+		tmr_start(&conn->tmr, ms, timeout_handler, conn);
+	else
+		tmr_cancel(&conn->tmr);
+}
+
+
+/* The response deadline: what is still in the send queue has not been
+ * handed to the TCP stack in time */
+static void resp_timeout_handler(void *arg)
+{
+	struct http_conn *conn = arg;
+
+	if (!tcp_conn_txqsz(conn->tc))
+		return;
 
 	conn_close(conn);
 	mem_deref(conn);
@@ -229,7 +260,9 @@ static enum re_https_verify_msg verify_msg(struct http_conn *conn,
 
 		mem_deref(conn->verify_msg_d);
 		conn->verify_msg_d = d;
-		tmr_start(&d->tmr, TIMEOUT_IDLE, verify_cert_done, d);
+		if (conn->sock->idle_ms)
+			tmr_start(&d->tmr, conn->sock->idle_ms,
+				  verify_cert_done, d);
 
 		int err = tls_set_verify_client_handler(http_conn_tls(conn),
 			-1, http_verify_handler, d);
@@ -277,6 +310,10 @@ static void recv_handler(struct mbuf *mb, void *arg)
 	}
 	else {
 		conn->mb = mem_ref(mb);
+
+		/* the first octet of a later request */
+		if (conn->ka)
+			conn_tmr_start(conn, conn->sock->req_ms);
 	}
 
 	while (conn->mb) {
@@ -312,6 +349,17 @@ static void recv_handler(struct mbuf *mb, void *arg)
 		if (mbuf_get_left(conn->mb) < msg->clen) {
 			conn->mb->pos = pos;
 			mem_deref(msg);
+
+			/* the body, as before: the first request's within
+			 * the timeout from the accept, a later one's within
+			 * idle_ms from the end of its headers */
+			if (!conn->body) {
+				conn->body = true;
+				if (conn->ka)
+					conn_tmr_start(conn,
+						       conn->sock->idle_ms);
+			}
+
 			break;
 		}
 
@@ -347,6 +395,7 @@ static void recv_handler(struct mbuf *mb, void *arg)
 		list_append(&conn->sock->connl, &conn->le, conn);
 		conn->ka = true;
 		++conn->pending;
+		conn->body = false;
 
 #ifdef HAVE_TLS1_3_POST_HANDSHAKE_AUTH
 		if (verify_msg(conn, msg) == HTTPS_MSG_OK) {
@@ -362,7 +411,9 @@ static void recv_handler(struct mbuf *mb, void *arg)
 			goto out;
 		}
 
-		tmr_start(&conn->tmr, TIMEOUT_IDLE, timeout_handler, conn);
+		/* req_ms if the next request has begun */
+		conn_tmr_start(conn, conn->mb ? conn->sock->req_ms :
+			       conn->sock->idle_ms);
 	}
 
  out:
@@ -422,7 +473,7 @@ static void connect_handler(const struct sa *peer, void *arg)
 	}
 #endif
 
-	tmr_start(&conn->tmr, TIMEOUT_INIT, timeout_handler, conn);
+	conn_tmr_start(conn, sock->req_ms);
 
  out:
 	if (err) {
@@ -462,6 +513,8 @@ int http_listen_fd(struct http_sock **sockp, re_sock_t fd, http_req_h *reqh,
 	sock->reqh = reqh;
 	sock->arg  = arg;
 	sock->max_body_size = BUFSIZE_MAX;
+	sock->req_ms  = TIMEOUT_INIT;
+	sock->idle_ms = TIMEOUT_IDLE;
 
 out:
 	if (err)
@@ -503,6 +556,8 @@ int http_listen(struct http_sock **sockp, const struct sa *laddr,
 	sock->reqh = reqh;
 	sock->arg  = arg;
 	sock->max_body_size = BUFSIZE_MAX;
+	sock->req_ms  = TIMEOUT_INIT;
+	sock->idle_ms = TIMEOUT_IDLE;
 
  out:
 	if (err)
@@ -649,6 +704,49 @@ void http_set_max_conns(struct http_sock *sock, uint32_t n)
 
 
 /**
+ * Set the timeouts of an HTTP socket
+ *
+ * - req_ms runs from the accept (the TLS handshake included) to the end
+ *   of the first request's headers, and from the first octet of each
+ *   later request on a kept-alive connection to the end of its headers.
+ *   Octets trickling in don't restart it. As before, the body of the
+ *   first request must arrive within req_ms of the accept too; a later
+ *   request's body has idle_ms from the end of its headers. On HTTPS,
+ *   the first octet of a later request is the first one decrypted: a
+ *   peer that trickles a TLS record keeps the connection on idle_ms,
+ *   and the connection counts as idle for http_set_max_conns().
+ * - resp_ms runs from the first octet of a response sent with
+ *   http_reply(), http_creply() or http_ereply() to the last one handed
+ *   to the TCP stack: a peer that reads so slowly that the response is
+ *   still in the connection's send queue then is closed. What the
+ *   kernel's socket buffer holds counts as handed over, so a response
+ *   that fits into it is never late. Output written with tcp_send() on
+ *   http_conn_tcp() starts no deadline; with several responses in the
+ *   send queue at once, the deadline runs from the first of them.
+ * - idle_ms closes a kept-alive connection with no request in progress.
+ *   It also limits a client certificate request and is the timeout that
+ *   http_conn_reset_timeout() starts.
+ *
+ * 0 means no timeout. The values apply from the next start of a timer.
+ *
+ * @param sock    HTTP socket
+ * @param req_ms  Request header timeout in [ms] (default 10000)
+ * @param resp_ms Response deadline in [ms] (default 0, none)
+ * @param idle_ms Idle timeout in [ms] (default 600000)
+ */
+void http_set_timeouts(struct http_sock *sock, uint32_t req_ms,
+		       uint32_t resp_ms, uint32_t idle_ms)
+{
+	if (!sock)
+		return;
+
+	sock->req_ms  = req_ms;
+	sock->resp_ms = resp_ms;
+	sock->idle_ms = idle_ms;
+}
+
+
+/**
  * Get the TCP socket of an HTTP socket
  *
  * @param sock HTTP socket
@@ -716,11 +814,16 @@ struct tls_conn *http_conn_tls(struct http_conn *conn)
 /**
  * Reset IDLE Timeout of an HTTP Connection
  *
+ * Restarts idle_ms (see http_set_timeouts()); no-op on a closed one.
+ *
  * @param conn HTTP connection
  */
 void http_conn_reset_timeout(struct http_conn *conn)
 {
-	tmr_start(&conn->tmr, TIMEOUT_IDLE, timeout_handler, conn);
+	if (!conn || !conn->tc)
+		return;
+
+	conn_tmr_start(conn, conn->sock->idle_ms);
 }
 
 
@@ -743,6 +846,7 @@ static int http_vreply(struct http_conn *conn, uint16_t scode,
 		       const char *reason, const char *fmt, va_list ap)
 {
 	struct mbuf *mb;
+	bool sent;
 	int err;
 
 	if (!conn || !scode || !reason)
@@ -750,6 +854,9 @@ static int http_vreply(struct http_conn *conn, uint16_t scode,
 
 	if (!conn->tc)
 		return ENOTCONN;
+
+	/* all earlier responses were handed over */
+	sent = !tcp_conn_txqsz(conn->tc);
 
 	mb = mbuf_alloc(8192);
 	if (!mb)
@@ -771,6 +878,11 @@ static int http_vreply(struct http_conn *conn, uint16_t scode,
 
 	if (conn->pending)
 		--conn->pending;
+
+	if (conn->sock->resp_ms && tcp_conn_txqsz(conn->tc) &&
+	    (sent || !tmr_isrunning(&conn->rtmr)))
+		tmr_start(&conn->rtmr, conn->sock->resp_ms,
+			  resp_timeout_handler, conn);
 
  out:
 	mem_deref(mb);
