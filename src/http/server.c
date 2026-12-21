@@ -35,6 +35,7 @@ struct http_sock {
 	size_t max_body_size;
 	size_t max_hdr_size;
 	uint32_t max_conns;
+	uint32_t max_peer_conns;
 	uint32_t req_ms;
 	uint32_t resp_ms;
 	uint32_t idle_ms;
@@ -148,10 +149,12 @@ static bool conn_idle(const struct http_conn *conn)
 }
 
 
-/* Make room for a new connection under the limit: close the connections
- * idle longest (the list is in order of the last request) as needed.
- * False if there are too many busy connections. */
-static bool sock_make_room(struct http_sock *sock)
+/* Make room for a new connection under a limit of max, counting the
+ * connections of peer (all of them for NULL): close those idle longest
+ * (the list is in order of the last request) as needed. False if there
+ * are too many busy connections. */
+static bool sock_make_room(struct http_sock *sock, const struct sa *peer,
+			   uint32_t max)
 {
 	struct le *le;
 	uint32_t n = 0;
@@ -159,17 +162,19 @@ static bool sock_make_room(struct http_sock *sock)
 	LIST_FOREACH(&sock->connl, le) {
 		const struct http_conn *conn = le->data;
 
-		if (conn->tc)
+		if (conn->tc &&
+		    (!peer || sa_cmp(&conn->peer, peer, SA_ADDR)))
 			++n;
 	}
 
-	for (le = sock->connl.head; le && n >= sock->max_conns;) {
+	for (le = sock->connl.head; le && n >= max;) {
 
 		struct http_conn *conn = le->data;
 
 		le = le->next;
 
-		if (!conn_idle(conn))
+		if (!conn_idle(conn) ||
+		    (peer && !sa_cmp(&conn->peer, peer, SA_ADDR)))
 			continue;
 
 		conn_close(conn);
@@ -177,7 +182,7 @@ static bool sock_make_room(struct http_sock *sock)
 		--n;
 	}
 
-	return n < sock->max_conns;
+	return n < max;
 }
 
 
@@ -484,7 +489,14 @@ static void connect_handler(const struct sa *peer, void *arg)
 		return;
 	}
 
-	if (sock->max_conns && !sock_make_room(sock)) {
+	if (sock->max_peer_conns &&
+	    !sock_make_room(sock, &addr, sock->max_peer_conns)) {
+		tcp_reject(sock->ts);
+		return;
+	}
+
+	if (sock->max_conns &&
+	    !sock_make_room(sock, NULL, sock->max_conns)) {
 		tcp_reject(sock->ts);
 		return;
 	}
@@ -734,7 +746,10 @@ void http_set_conn_filter(struct http_sock *sock, http_conn_filter_h *filterh)
  * http_ereply()) and no reply left in the send queue. Only if all `n`
  * are busy (a new connection before its first request counts as busy) is
  * the new one closed. The idle eviction keeps `n` idle
- * keep-alive connections from locking out every other client.
+ * keep-alive connections from locking out every other client. Busy
+ * connections still can: any peer the filter lets pass can open `n`
+ * connections and send nothing (see http_set_max_peer_conns()).
+ *
  *
  * @param sock HTTP socket
  * @param n    Maximum number of connections, 0 for no limit (the default)
@@ -745,6 +760,33 @@ void http_set_max_conns(struct http_sock *sock, uint32_t n)
 		return;
 
 	sock->max_conns = n;
+}
+
+
+/**
+ * Set the maximum number of open connections per peer of an HTTP socket
+ *
+ * As http_set_max_conns(), but counting only the connections from the
+ * new connection's peer address (the port does not count; an IPv4 client
+ * of a dual-stack listener counts by its IPv4 address): its idle
+ * connections make room, and only if all `n` are busy is the new one
+ * closed. This check comes first, so a peer at its limit never closes
+ * the connections of other peers. It stops one address from taking all
+ * connections of http_set_max_conns(); a host that uses many addresses
+ * (IPv6 privacy addresses, for example) gets `n` for each. So a host
+ * with max_conns / n addresses can still fill every place with silent
+ * connections: the limit raises the cost of that, it doesn't prevent it.
+ *
+ * @param sock HTTP socket
+ * @param n    Maximum number of connections per peer address, 0 for no
+ *             limit (the default)
+ */
+void http_set_max_peer_conns(struct http_sock *sock, uint32_t n)
+{
+	if (!sock)
+		return;
+
+	sock->max_peer_conns = n;
 }
 
 

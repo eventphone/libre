@@ -4876,6 +4876,132 @@ int test_https_server_filter(void)
 #endif
 
 
+/* A dual-stack listener, its IPv4 (127.0.0.1) and IPv6 (::1) addresses */
+static int opt_srv_listen46(struct opt_srv *s, struct sa *addr6)
+{
+	struct sa laddr;
+	int err;
+
+	memset(s, 0, sizeof(*s));
+
+	err = sa_set_str(&laddr, "::", 0);
+	if (err)
+		return err;
+
+	err = http_listen(&s->sock, &laddr, opt_req_handler, s);
+	if (err)
+		return err;
+
+	err = tcp_sock_local_get(http_sock_tcp(s->sock), &laddr);
+	if (err)
+		return err;
+
+	err  = sa_set_str(&s->addr, "127.0.0.1", sa_port(&laddr));
+	err |= sa_set_str(addr6, "::1", sa_port(&laddr));
+
+	return err;
+}
+
+
+/* With two connections per peer and four in all: a peer at its limit
+ * closes its own idle connection, never another peer's; with both its
+ * connections busy it is refused, while another peer still gets in */
+int test_http_server_max_peer_conns(void)
+{
+	struct opt_srv s;
+	struct opt_cli *a[6] = {NULL}, *b[2] = {NULL};
+	struct sa addr6;
+	size_t i;
+	int err;
+
+	if (!test_ipv6_supported())
+		return 0;
+
+	err = opt_srv_listen46(&s, &addr6);
+	TEST_ERR(err);
+
+	http_set_max_peer_conns(NULL, 2);
+	http_set_max_peer_conns(s.sock, 2);
+	http_set_max_conns(s.sock, 4);
+
+	/* b[0] (::1) idle longest, then a[1]; a[0] used last */
+	err = opt_cli_alloc(&b[0], &addr6, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(b[0], strlen(opt_resp));
+	err = opt_cli_alloc(&a[0], &s.addr, opt_get);
+	TEST_ERR(err);
+	err = opt_cli_alloc(&a[1], &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(a[0], strlen(opt_resp));
+	opt_wait_for(a[1], strlen(opt_resp));
+	err = opt_cli_send(a[0], opt_get);
+	TEST_ERR(err);
+	opt_wait_for(a[0], 2 * strlen(opt_resp));
+	TEST_EQUALS(4, s.n_req);
+
+	/* a[2] is served, a[1] closed to make room, b[0] left alone */
+	err = opt_cli_alloc(&a[2], &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(a[2], strlen(opt_resp));
+	opt_wait_for(a[1], 0);
+	TEST_ASSERT(opt_cli_got(a[2], 200));
+	TEST_ASSERT(a[1]->closed);
+	TEST_ASSERT(!a[0]->closed);
+	TEST_ASSERT(!b[0]->closed);
+	TEST_EQUALS(5, s.n_req);
+
+	opt_srv_free(&s);
+	for (i = 0; i < RE_ARRAY_SIZE(a); i++)
+		a[i] = mem_deref(a[i]);
+	b[0] = mem_deref(b[0]);
+
+	err = opt_srv_listen46(&s, &addr6);
+	TEST_ERR(err);
+
+	http_set_max_peer_conns(s.sock, 2);
+	http_set_max_conns(s.sock, 4);
+
+	/* 127.0.0.1 at its limit with two busy connections */
+	err = opt_cli_alloc(&a[3], &s.addr, "GET / HT");
+	TEST_ERR(err);
+	err = opt_cli_alloc(&a[4], &s.addr,
+			    "GET /hold HTTP/1.1\r\nHost: x\r\n\r\n");
+	TEST_ERR(err);
+	for (i = 0; i < 100 && s.n_req < 1; i++)
+		ka_wait(10);
+	ka_wait(20);
+	TEST_EQUALS(1, s.n_req);
+
+	/* a[5] is refused, though the socket has room for two more */
+	err = opt_cli_alloc(&a[5], &s.addr, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(a[5], 0);
+	TEST_ASSERT(a[5]->closed);
+	TEST_EQUALS(0, a[5]->nrecv);
+	TEST_ASSERT(!a[3]->closed);
+	TEST_ASSERT(!a[4]->closed);
+
+	/* another peer gets in */
+	err = opt_cli_alloc(&b[1], &addr6, opt_get);
+	TEST_ERR(err);
+	opt_wait_for(b[1], strlen(opt_resp));
+	TEST_ASSERT(opt_cli_got(b[1], 200));
+	TEST_ASSERT(!b[1]->closed);
+	TEST_ASSERT(!a[3]->closed);
+	TEST_ASSERT(!a[4]->closed);
+	TEST_EQUALS(2, s.n_req);
+
+ out:
+	opt_srv_free(&s);
+	for (i = 0; i < RE_ARRAY_SIZE(a); i++)
+		mem_deref(a[i]);
+	for (i = 0; i < RE_ARRAY_SIZE(b); i++)
+		mem_deref(b[i]);
+
+	return opt_oom(err);
+}
+
+
 /* With a limit of two connections: a third client takes the place of the
  * connection idle longest; if both are busy it is refused, and accepted
  * once one of them has closed */

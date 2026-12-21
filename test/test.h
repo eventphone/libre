@@ -247,6 +247,7 @@ int test_http_uri_encode(void);
 int test_http_server_filter(void);
 int test_http_server_filter_v4mapped(void);
 int test_http_server_max_conns(void);
+int test_http_server_max_peer_conns(void);
 int test_http_server_recheck(void);
 int test_http_server_header_size(void);
 int test_http_server_timeouts(void);
