@@ -213,6 +213,7 @@ int  https_set_verify_msgh(struct http_sock *sock,
 void http_set_max_body_size(struct http_sock *sock, size_t limit);
 void http_set_conn_filter(struct http_sock *sock, http_conn_filter_h *filterh);
 void http_set_max_conns(struct http_sock *sock, uint32_t n);
+void http_set_max_header_size(struct http_sock *sock, size_t limit);
 void http_set_timeouts(struct http_sock *sock, uint32_t req_ms,
 		       uint32_t resp_ms, uint32_t idle_ms);
 struct tcp_sock *http_sock_tcp(struct http_sock *sock);

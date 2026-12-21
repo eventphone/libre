@@ -5080,3 +5080,84 @@ int test_http_server_resp_timeout(void)
 
 	return opt_oom(err);
 }
+
+
+/* A request whose headers from the request line through the blank line
+ * take `size` octets: a padded X header, then `extra` */
+static int opt_hdr_req(char *buf, size_t sz, size_t size, const char *extra)
+{
+	static const char start[] = "GET / HTTP/1.1\r\nX: ";
+	const size_t fixed = strlen(start) + 2 + strlen(extra) + 2;
+	char pad[256];
+
+	if (size < fixed || size - fixed >= sizeof(pad))
+		return EINVAL;
+
+	memset(pad, 'a', size - fixed);
+	pad[size - fixed] = '\0';
+
+	return re_snprintf(buf, sz, "%s%s\r\n%s\r\n", start, pad, extra) < 0 ?
+		ENOMEM : 0;
+}
+
+
+/* Headers of exactly the limit pass (a body doesn't count); one octet
+ * more, complete or not, gets 431 and the connection closes */
+int test_http_server_header_size(void)
+{
+	enum { LIMIT = 100 };
+	char req[4][256];
+	struct opt_srv s;
+	struct opt_cli *c[4] = {NULL};
+	size_t i;
+	int err;
+
+	err = opt_hdr_req(req[0], sizeof(req[0]), LIMIT, "");
+	TEST_ERR(err);
+	err = opt_hdr_req(req[1], sizeof(req[1]), LIMIT,
+			  "Content-Length: 4\r\n");
+	TEST_ERR(err);
+	strcat(req[1], "body");
+	err = opt_hdr_req(req[2], sizeof(req[2]), LIMIT + 1, "");
+	TEST_ERR(err);
+
+	/* incomplete: the blank line is missing */
+	err = opt_hdr_req(req[3], sizeof(req[3]), LIMIT + 1, "");
+	TEST_ERR(err);
+	req[3][LIMIT + 1 - 2] = '\0';
+	TEST_EQUALS(LIMIT - 1, strlen(req[3]));
+	strcat(req[3], "aa");
+
+	err = opt_srv_listen(&s, NULL);
+	TEST_ERR(err);
+
+	http_set_max_header_size(NULL, LIMIT);
+	http_set_max_header_size(s.sock, LIMIT);
+
+	for (i = 0; i < RE_ARRAY_SIZE(c); i++) {
+		err = opt_cli_alloc(&c[i], &s.addr, req[i]);
+		TEST_ERR(err);
+	}
+
+	opt_wait_for(c[0], strlen(opt_resp));
+	opt_wait_for(c[1], strlen(opt_resp));
+	opt_wait_for(c[2], 0);
+	opt_wait_for(c[3], 0);
+
+	TEST_ASSERT(opt_cli_got(c[0], 200));
+	TEST_ASSERT(!c[0]->closed);
+	TEST_ASSERT(opt_cli_got(c[1], 200));
+	TEST_ASSERT(!c[1]->closed);
+	TEST_ASSERT(opt_cli_got(c[2], 431));
+	TEST_ASSERT(c[2]->closed);
+	TEST_ASSERT(opt_cli_got(c[3], 431));
+	TEST_ASSERT(c[3]->closed);
+	TEST_EQUALS(2, s.n_req);
+
+ out:
+	for (i = 0; i < RE_ARRAY_SIZE(c); i++)
+		mem_deref(c[i]);
+	mem_deref(s.sock);
+
+	return opt_oom(err);
+}

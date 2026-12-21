@@ -33,6 +33,7 @@ struct http_sock {
 	https_verify_msg_h *verifyh;
 	http_conn_filter_h *filterh;
 	size_t max_body_size;
+	size_t max_hdr_size;
 	uint32_t max_conns;
 	uint32_t req_ms;
 	uint32_t resp_ms;
@@ -285,6 +286,18 @@ out:
 #endif
 
 
+/* 431, and the connection closes */
+static int hdr_too_large(struct http_conn *conn)
+{
+	(void)http_reply(conn, 431, "Request Header Fields Too Large",
+			 "Connection: close\r\n"
+			 "Content-Length: 0\r\n"
+			 "\r\n");
+
+	return EOVERFLOW;
+}
+
+
 static void recv_handler(struct mbuf *mb, void *arg)
 {
 	struct http_conn *conn = arg;
@@ -324,10 +337,26 @@ static void recv_handler(struct mbuf *mb, void *arg)
 		if (err) {
 			if (err == ENODATA) {
 				conn->mb->pos = pos;
+
+				/* the headers can't fit any more */
+				if (conn->sock->max_hdr_size &&
+				    mbuf_get_left(conn->mb) >=
+				    conn->sock->max_hdr_size) {
+					err = hdr_too_large(conn);
+					goto out;
+				}
+
 				err = 0;
 				break;
 			}
 
+			goto out;
+		}
+
+		if (conn->sock->max_hdr_size &&
+		    conn->mb->pos - pos > conn->sock->max_hdr_size) {
+			mem_deref(msg);
+			err = hdr_too_large(conn);
 			goto out;
 		}
 
@@ -700,6 +729,27 @@ void http_set_max_conns(struct http_sock *sock, uint32_t n)
 		return;
 
 	sock->max_conns = n;
+}
+
+
+/**
+ * Set the request header size limit of an HTTP socket
+ *
+ * A request whose headers, from the first octet of the request line
+ * through the blank line, take more than `limit` octets gets 431 Request
+ * Header Fields Too Large, and the connection is closed. Incomplete
+ * headers are refused as soon as they hold `limit` octets.
+ *
+ * @param sock  HTTP socket
+ * @param limit Limit in octets, 0 for none (the default: the request
+ *              buffer limit of http_set_max_body_size() applies)
+ */
+void http_set_max_header_size(struct http_sock *sock, size_t limit)
+{
+	if (!sock)
+		return;
+
+	sock->max_hdr_size = limit;
 }
 
 
