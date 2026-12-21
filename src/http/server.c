@@ -750,6 +750,15 @@ void http_set_conn_filter(struct http_sock *sock, http_conn_filter_h *filterh)
  * connections still can: any peer the filter lets pass can open `n`
  * connections and send nothing (see http_set_max_peer_conns()).
  *
+ * After a reply, a connection on which the application goes on writing
+ * itself through http_conn_tcp() (long polling, server-sent events)
+ * counts as idle and may be closed for a new one. Pipelined requests
+ * with replies still to come are closed by the timeouts as well. An
+ * application that keeps a connection beyond its request handler holds
+ * a reference (mem_ref()) to it, and one that streams this way does not
+ * use a limit. Connections handed over after a WebSocket upgrade don't
+ * count. Lowering the limit while connections are open can close idle
+ * ones and still refuse the new connection.
  *
  * @param sock HTTP socket
  * @param n    Maximum number of connections, 0 for no limit (the default)
@@ -796,7 +805,9 @@ void http_set_max_peer_conns(struct http_sock *sock, uint32_t n)
  * A request whose headers, from the first octet of the request line
  * through the blank line, take more than `limit` octets gets 431 Request
  * Header Fields Too Large, and the connection is closed. Incomplete
- * headers are refused as soon as they hold `limit` octets.
+ * headers are refused as soon as they hold `limit` octets. The
+ * connection is closed right after the reply, so a client still sending
+ * may get a TCP reset instead of the 431.
  *
  * @param sock  HTTP socket
  * @param limit Limit in octets, 0 for none (the default: the request
@@ -867,6 +878,10 @@ void http_sock_recheck(struct http_sock *sock)
  *   http_conn_reset_timeout() starts.
  *
  * 0 means no timeout. The values apply from the next start of a timer.
+ * With idle_ms 0, a connection waiting for a client certificate holds
+ * its place until the client answers; with req_ms and idle_ms both 0,
+ * a connection the application closes outside a request handler is
+ * freed only with the socket.
  *
  * @param sock    HTTP socket
  * @param req_ms  Request header timeout in [ms] (default 10000)
@@ -1011,12 +1026,13 @@ static int http_vreply(struct http_conn *conn, uint16_t scode,
 
 	mb->pos = 0;
 
+	/* answered, even if the send fails */
+	if (conn->pending)
+		--conn->pending;
+
 	err = tcp_send(conn->tc, mb);
 	if (err)
 		goto out;
-
-	if (conn->pending)
-		--conn->pending;
 
 	if (conn->sock->resp_ms && tcp_conn_txqsz(conn->tc) &&
 	    (sent || !tmr_isrunning(&conn->rtmr)))
