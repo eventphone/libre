@@ -4457,6 +4457,8 @@ struct opt_srv {
 	unsigned n_held;
 	uint16_t refuse_port; /* the filter refuses this client port */
 	int recheck_err;      /* the reply after a re-check */
+	int filter_af;        /* address family the filter saw last */
+	int conn_af;          /* http_conn_peer()'s, last request */
 };
 
 /* path of a request whose handler refuses its own peer and re-checks */
@@ -4519,6 +4521,7 @@ static void opt_req_handler(struct http_conn *conn,
 		return;
 	}
 
+	s->conn_af = sa_af(http_conn_peer(conn));
 	(void)http_reply(conn, 200, "OK", "Content-Length: 0\r\n\r\n");
 }
 
@@ -4540,6 +4543,7 @@ static bool opt_filter(const struct sa *peer, void *arg)
 	struct opt_srv *s = arg;
 
 	++s->n_filter;
+	s->filter_af = sa_af(peer);
 
 	return !s->refuse && sa_port(peer) != s->refuse_port;
 }
@@ -4765,6 +4769,51 @@ int test_http_server_filter(void)
  out:
 	mem_deref(c2);
 	mem_deref(c1);
+	mem_deref(s.sock);
+
+	return opt_oom(err);
+}
+
+
+/* An IPv4 client of a dual-stack listener reaches the filter and
+ * http_conn_peer() as AF_INET, not as an IPv4-mapped IPv6 address */
+int test_http_server_filter_v4mapped(void)
+{
+	struct opt_srv s;
+	struct opt_cli *c = NULL;
+	struct sa laddr;
+	int err;
+
+	memset(&s, 0, sizeof(s));
+
+	if (!test_ipv6_supported())
+		return 0;
+
+	err = sa_set_str(&laddr, "::", 0);
+	TEST_ERR(err);
+
+	err = http_listen(&s.sock, &laddr, opt_req_handler, &s);
+	TEST_ERR(err);
+
+	err = tcp_sock_local_get(http_sock_tcp(s.sock), &laddr);
+	TEST_ERR(err);
+
+	err = sa_set_str(&s.addr, "127.0.0.1", sa_port(&laddr));
+	TEST_ERR(err);
+
+	http_set_conn_filter(s.sock, opt_filter);
+
+	err = opt_cli_alloc(&c, &s.addr, opt_get);
+	TEST_ERR(err);
+
+	opt_wait_for(c, strlen(opt_resp));
+	TEST_ASSERT(opt_cli_got(c, 200));
+	TEST_EQUALS(1, s.n_filter);
+	TEST_EQUALS(AF_INET, s.filter_af);
+	TEST_EQUALS(AF_INET, s.conn_af);
+
+ out:
+	mem_deref(c);
 	mem_deref(s.sock);
 
 	return opt_oom(err);

@@ -139,6 +139,7 @@ static const struct test tests[] = {
 	TEST(test_http_uri_decode),
 	TEST(test_http_uri_encode),
 	TEST(test_http_server_filter),
+	TEST(test_http_server_filter_v4mapped),
 	TEST(test_http_server_header_size),
 	TEST(test_http_server_max_conns),
 	TEST(test_http_server_recheck),

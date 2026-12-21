@@ -467,9 +467,19 @@ static void connect_handler(const struct sa *peer, void *arg)
 {
 	struct http_sock *sock = arg;
 	struct http_conn *conn;
+	struct sa addr = *peer;
 	int err;
 
-	if (sock->filterh && !sock->filterh(peer, sock->arg)) {
+	/* an IPv4 client of a dual-stack listener: its IPv4 address */
+	if (sa_af(&addr) == AF_INET6 &&
+	    IN6_IS_ADDR_V4MAPPED(&addr.u.in6.sin6_addr)) {
+		uint32_t a;
+
+		memcpy(&a, &addr.u.in6.sin6_addr.s6_addr[12], 4);
+		sa_set_in(&addr, ntohl(a), sa_port(peer));
+	}
+
+	if (sock->filterh && !sock->filterh(&addr, sock->arg)) {
 		tcp_reject(sock->ts);
 		return;
 	}
@@ -486,7 +496,7 @@ static void connect_handler(const struct sa *peer, void *arg)
 	}
 
 	list_append(&sock->connl, &conn->le, conn);
-	conn->peer = *peer;
+	conn->peer = addr;
 	conn->sock = sock;
 
 	err = tcp_accept(&conn->tc, sock->ts, NULL, recv_handler,
@@ -695,6 +705,8 @@ void http_set_max_body_size(struct http_sock *sock, size_t limit)
  * before it is accepted and before any TLS state exists. If it returns
  * false, the connection is closed at once: there is no TLS handshake and
  * no request handler call. The handler argument is the socket's own.
+ * An IPv4 client of a dual-stack (IPv6) listener is passed as AF_INET,
+ * not as an IPv4-mapped IPv6 address; http_conn_peer() gives the same.
  *
  * A filter whose answer depends on state that changes (such as the
  * local subnet after a network change) needs http_sock_recheck() after
