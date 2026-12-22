@@ -1262,7 +1262,10 @@ void tls_verify_error_reset(struct tls *tls)
 /* wolfSSL's verify result is less exact than its error code: it is
  * X509_V_ERR_INVALID_CA for any problem of an intermediate CA, and
  * X509_V_OK if the server's certificate is refused for its key usage or
- * key size, or if an intermediate CA cannot be parsed. */
+ * key size, or if an intermediate CA cannot be parsed.
+ *
+ * An intermediate CA that fails with BUFFER_E gives no reason
+ * (TLS_VERR_NONE): other handshake messages give the same error. */
 static long verify_result(SSL *ssl, int ssl_err)
 {
 	X509 *x509;
@@ -1297,7 +1300,10 @@ static long verify_result(SSL *ssl, int ssl_err)
 
 	case ASN_PARSE_E:
 		/* Once the server's certificate has been accepted, it is a
-		 * bad signature in the handshake */
+		 * bad signature in the handshake. This needs a wolfSSL
+		 * without SESSION_CERTS: with it the chain is stored before
+		 * it is checked, and the reason would be missing
+		 * (TLS_VERR_NONE). */
 		x509 = SSL_get_peer_certificate(ssl);
 		if (!x509)
 			return X509_V_ERR_CERT_REJECTED;
@@ -1975,7 +1981,12 @@ static void session_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess)
 
 	/* wolfSSL gives no context when it drops a session from its global
 	 * cache, which outlives the contexts: the pointer to struct tls may be
-	 * stale then. The session is wolfSSL's own copy, never one of ours. */
+	 * stale then. The session is wolfSSL's own copy, never one of ours.
+	 *
+	 * This relies on TLS_method() and DTLS_method(), whose side is
+	 * neither client nor server. With a client-only or server-only
+	 * method wolfSSL would also give no context when it removes a session
+	 * after a fatal alert, and its entry would stay in our table. */
 	if (!ctx)
 		return;
 
