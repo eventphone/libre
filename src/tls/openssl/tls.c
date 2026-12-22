@@ -1916,8 +1916,15 @@ static bool remove_handler(struct le *le, void *arg)
 
 static void session_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess)
 {
-	struct tls *tls = SSL_SESSION_get_ex_data(sess, 0);
-	(void) ctx;
+	struct tls *tls;
+
+	/* wolfSSL gives no context when it drops a session from its global
+	 * cache, which outlives the contexts: the pointer to struct tls may be
+	 * stale then. The session is wolfSSL's own copy, never one of ours. */
+	if (!ctx)
+		return;
+
+	tls = SSL_SESSION_get_ex_data(sess, 0);
 	if (!tls) {
 		DEBUG_WARNING("%s: SSL_SESSION_get_ex_data failed.\n",
 			__func__);
