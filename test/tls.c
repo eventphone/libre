@@ -4,6 +4,7 @@
  * Copyright (C) 2010 Creytiv.com
  */
 #include <openssl/ssl.h>
+#include <openssl/err.h>
 #include <string.h>
 #include <re.h>
 #include "test.h"
@@ -947,5 +948,269 @@ int test_tls_set_groups(void)
 
  out:
 	mem_deref(tls);
+	return err;
+}
+
+
+static int verify_ca_load(struct mbuf *mb, const char *file)
+{
+	char path[256];
+
+	return test_load_file(mb, test_datafile(path, sizeof(path), file));
+}
+
+
+/* Connect a client, which checks for host, to a server with certfile */
+static int verify_handshake(struct tls *cli_tls, const char *certfile,
+			    const char *host)
+{
+	struct tls *srv_tls = NULL;
+	char path[256];
+	char cn[64];
+	int err;
+
+	err = tls_alloc(&srv_tls, TLS_METHOD_TLS,
+			test_datafile(path, sizeof(path), certfile), NULL);
+	if (err)
+		return err;
+
+	err = sni_handshake(srv_tls, cli_tls, host, cn, sizeof(cn), 5000);
+
+	mem_deref(srv_tls);
+
+	return err;
+}
+
+
+int test_tls_add_ca_der(void)
+{
+	struct tls *tls = NULL;
+	struct mbuf *mb, *expired;
+	size_t len;
+	int err;
+
+	mb = mbuf_alloc(1024);
+	expired = mbuf_alloc(1024);
+	if (!mb || !expired) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	err = verify_ca_load(mb, "verify/ca.der");
+	TEST_ERR(err);
+	len = mb->end;
+
+	err = tls_alloc(&tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+
+	TEST_EQUALS(EINVAL, tls_add_ca_der(NULL, mb->buf, len));
+	TEST_EQUALS(EINVAL, tls_add_ca_der(tls, NULL, len));
+	TEST_EQUALS(EINVAL, tls_add_ca_der(tls, mb->buf, 0));
+
+	/* truncated */
+	TEST_EQUALS(EINVAL, tls_add_ca_der(tls, mb->buf, 1));
+	TEST_EQUALS(EINVAL, tls_add_ca_der(tls, mb->buf, len / 2));
+	TEST_EQUALS(EINVAL, tls_add_ca_der(tls, mb->buf, len - 1));
+
+	/* trailing bytes */
+	mb->pos = mb->end;
+	err = mbuf_write_u8(mb, 0x00);
+	TEST_ERR(err);
+	TEST_EQUALS(EINVAL, tls_add_ca_der(tls, mb->buf, len + 1));
+
+	/* not a certificate */
+	TEST_EQUALS(EINVAL, tls_add_ca_der(tls, (const uint8_t *)payload,
+					   strlen(payload)));
+
+#ifdef USE_WOLFSSL
+	/* a well-formed one that only wolfSSL refuses to add */
+	err = verify_ca_load(expired, "verify/ca-expired.der");
+	TEST_ERR(err);
+	TEST_EQUALS(EINVAL, tls_add_ca_der(tls, expired->buf, expired->end));
+#endif
+
+	/* no stale entry in the error queue */
+	TEST_ASSERT(ERR_peek_error() == 0);
+
+	/* none of these was added */
+	err = verify_handshake(tls, "verify/server.pem", "retest.server.org");
+	TEST_EQUALS(EPROTO, err);
+
+	/* the context can still be used */
+	err = tls_add_ca_der(tls, mb->buf, len);
+	TEST_ERR(err);
+	TEST_ASSERT(ERR_peek_error() == 0);
+
+	err = verify_handshake(tls, "verify/server.pem", "retest.server.org");
+	TEST_ERR(err);
+
+	/* a second time does no harm */
+	err = tls_add_ca_der(tls, mb->buf, len);
+	TEST_ERR(err);
+
+ out:
+	mem_deref(tls);
+	mem_deref(expired);
+	mem_deref(mb);
+	return err;
+}
+
+
+int test_tls_verify_error(void)
+{
+	static const struct {
+		const char *certfile;
+		const char *host;
+		enum tls_verr verr;
+	} testv[] = {
+		{"verify/server.pem", "retest.server.org", TLS_VERR_NONE},
+		{"verify/server.pem", "127.0.0.1", TLS_VERR_NONE},
+		{"sni/server-interm.pem", "retest.server.org",
+			TLS_VERR_UNTRUSTED},
+		{"sni/server-altname.pem", "alt1.retest.org",
+			TLS_VERR_UNTRUSTED},
+		{"verify/server-expired.pem", "retest.server.org",
+			TLS_VERR_EXPIRED},
+		{"verify/interm-expired.pem", "retest.server.org",
+			TLS_VERR_EXPIRED},
+		{"verify/server-notyet.pem", "retest.server.org",
+			TLS_VERR_NOT_YET},
+		{"verify/interm-notyet.pem", "retest.server.org",
+			TLS_VERR_NOT_YET},
+		{"verify/server.pem", "retest.client.org", TLS_VERR_NAME},
+		{"verify/server.pem", "127.0.0.2", TLS_VERR_NAME},
+		{"verify/server-client.pem", "retest.server.org",
+			TLS_VERR_OTHER},
+		/* a good handshake resets the reason */
+		{"verify/server.pem", "retest.server.org", TLS_VERR_NONE},
+	};
+	static const int versionv[] = {TLS1_2_VERSION, TLS1_3_VERSION};
+	struct tls *tls = NULL, *srv_tls = NULL;
+	struct mbuf *mb;
+	char path[256];
+	char cn[64];
+	int err;
+
+	mb = mbuf_alloc(1024);
+	if (!mb)
+		return ENOMEM;
+
+	err = verify_ca_load(mb, "verify/ca.der");
+	TEST_ERR(err);
+
+	TEST_EQUALS(TLS_VERR_NONE, tls_verify_error(NULL));
+
+	for (size_t v = 0; v < RE_ARRAY_SIZE(versionv); v++) {
+
+		tls = mem_deref(tls);
+		err = tls_alloc(&tls, TLS_METHOD_TLS, NULL, NULL);
+		TEST_ERR(err);
+		err  = tls_set_min_proto_version(tls, versionv[v]);
+		err |= tls_set_max_proto_version(tls, versionv[v]);
+		TEST_ERR(err);
+		err = tls_add_ca_der(tls, mb->buf, mb->end);
+		TEST_ERR(err);
+
+		TEST_EQUALS(TLS_VERR_NONE, tls_verify_error(tls));
+
+		for (size_t i = 0; i < RE_ARRAY_SIZE(testv); i++) {
+			const enum tls_verr verr = testv[i].verr;
+
+			err = verify_handshake(tls, testv[i].certfile,
+					       testv[i].host);
+			TEST_EQUALS(verr ? EPROTO : 0, err);
+			TEST_EQUALS(verr, tls_verify_error(tls));
+		}
+	}
+
+	/* A handshake that fails without a word about the certificate, right
+	 * after a refused one: no group in common */
+	err = verify_handshake(tls, "verify/server.pem", "retest.client.org");
+	TEST_EQUALS(EPROTO, err);
+	TEST_EQUALS(TLS_VERR_NAME, tls_verify_error(tls));
+
+	err = tls_alloc(&srv_tls, TLS_METHOD_TLS,
+			test_datafile(path, sizeof(path),
+				      "verify/server-expired.pem"), NULL);
+	TEST_ERR(err);
+	err  = tls_set_groups(srv_tls, "X25519");
+	err |= tls_set_groups(tls, "P-256");
+	TEST_ERR(err);
+
+	err = sni_handshake(srv_tls, tls, "retest.server.org", cn, sizeof(cn),
+			    5000);
+	TEST_ASSERT(err != 0);
+	TEST_EQUALS(TLS_VERR_NONE, tls_verify_error(tls));
+
+	/* Without a check of the server nothing is refused */
+	srv_tls = mem_deref(srv_tls);
+	tls = mem_deref(tls);
+	err = tls_alloc(&tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+	tls_disable_verify_server(tls);
+
+	err = verify_handshake(tls, "verify/server-expired.pem",
+			       "retest.client.org");
+	TEST_ERR(err);
+	TEST_EQUALS(TLS_VERR_NONE, tls_verify_error(tls));
+
+ out:
+	mem_deref(srv_tls);
+	mem_deref(tls);
+	mem_deref(mb);
+	return err;
+}
+
+
+/* The caller may drop its reference to the TLS context while a handshake is
+ * still running. A failure then must not write to freed memory. */
+int test_tls_verify_error_release(void)
+{
+	struct tls_test tt;
+	struct sa srv;
+	char path[256];
+	int err;
+
+	memset(&tt, 0, sizeof(tt));
+
+	err = tls_alloc(&tt.tls, TLS_METHOD_TLS,
+			test_datafile(path, sizeof(path),
+				      "verify/server.pem"), NULL);
+	TEST_ERR(err);
+	err = tls_alloc(&tt.tls2, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+
+	err = sa_set_str(&srv, "127.0.0.1", 0);
+	TEST_ERR(err);
+	err = tcp_listen(&tt.ts, &srv, server_conn_handler, &tt);
+	TEST_ERR(err);
+	err = tcp_sock_local_get(tt.ts, &srv);
+	TEST_ERR(err);
+
+	err = tcp_connect(&tt.tc_cli, &srv, client_estab_handler,
+			  client_recv_handler, client_close_handler, &tt);
+	TEST_ERR(err);
+	err = tls_start_tcp(&tt.sc_cli, tt.tls2, tt.tc_cli, 0);
+	TEST_ERR(err);
+	err = tls_set_verify_server(tt.sc_cli, "retest.server.org");
+	TEST_ERR(err);
+
+	tt.tls2 = mem_deref(tt.tls2);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+
+	TEST_EQUALS(EPROTO, tt.err);
+	TEST_ASSERT(!tt.estab_cli);
+
+ out:
+	mem_deref(tt.tls);
+	mem_deref(tt.tls2);
+	mem_deref(tt.sc_cli);
+	mem_deref(tt.sc_srv);
+	mem_deref(tt.tc_cli);
+	mem_deref(tt.tc_srv);
+	mem_deref(tt.ts);
+
 	return err;
 }

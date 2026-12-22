@@ -30,6 +30,8 @@ struct tls;
 struct tls_cert;
 
 void tls_flush_error(void);
+void tls_verify_error_reset(struct tls *tls);
+void tls_verify_error_set(struct tls *tls, const SSL *ssl, int ssl_err);
 SSL_CTX *tls_ssl_ctx(const struct tls *tls);
 X509 *tls_cert_x509(struct tls_cert *hc);
 SSL_CTX *tls_cert_ctx(struct tls_cert *hc);

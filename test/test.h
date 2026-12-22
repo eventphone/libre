@@ -450,6 +450,9 @@ int test_tls_sni(void);
 int test_tls_sni_alt_name(void);
 int test_tls_set_groups(void);
 int test_tls_verify_server_ip(void);
+int test_tls_add_ca_der(void);
+int test_tls_verify_error(void);
+int test_tls_verify_error_release(void);
 #endif
 
 #ifdef USE_TLS

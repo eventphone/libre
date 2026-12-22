@@ -7,6 +7,9 @@
  * --enable-opensslextra; <wolfssl/options.h> is force-included first).
  */
 
+#include <wolfssl/error-ssl.h>
+#include <wolfssl/wolfcrypt/error-crypt.h>
+
 #ifndef SSL_verify_cb
 typedef VerifyCallback SSL_verify_cb;
 #endif

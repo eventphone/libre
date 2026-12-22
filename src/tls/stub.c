@@ -47,6 +47,15 @@ int tls_add_capem(const struct tls *tls, const char *capem)
 }
 
 
+int tls_add_ca_der(struct tls *tls, const uint8_t *der, size_t len)
+{
+	(void)tls;
+	(void)der;
+	(void)len;
+	return ENOSYS;
+}
+
+
 int tls_add_crlpem(const struct tls *tls, const char *pem)
 {
 	(void)tls;
@@ -160,6 +169,13 @@ int tls_peer_verify(const struct tls_conn *tc)
 {
 	(void)tc;
 	return ENOSYS;
+}
+
+
+enum tls_verr tls_verify_error(const struct tls *tls)
+{
+	(void)tls;
+	return TLS_VERR_NONE;
 }
 
 

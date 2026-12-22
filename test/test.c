@@ -309,6 +309,9 @@ static const struct test tests[] = {
 	TEST(test_tls_sni_alt_name),
 	TEST(test_tls_set_groups),
 	TEST(test_tls_verify_server_ip),
+	TEST(test_tls_add_ca_der),
+	TEST(test_tls_verify_error),
+	TEST(test_tls_verify_error_release),
 #endif
 	TEST(test_thread),
 	TEST(test_thread_tss),

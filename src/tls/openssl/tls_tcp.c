@@ -56,6 +56,7 @@ static void destructor(void *arg)
 
 	mem_deref(tc->th);
 	mem_deref(tc->tcp);
+	mem_deref(tc->tls);
 }
 
 
@@ -153,6 +154,7 @@ static int tls_connect(struct tls_conn *tc)
 		default:
 			DEBUG_WARNING("connect: error (r=%d, ssl_err=%d)\n",
 				      r, ssl_err);
+			tls_verify_error_set(tc->tls, tc->ssl, ssl_err);
 			tls_flush_error();
 			err = EPROTO;
 			break;
@@ -205,6 +207,7 @@ static bool estab_handler(int *err, bool active, void *arg)
 		return true;
 
 	tc->active = true;
+	tls_verify_error_reset(tc->tls);
 	if (tls_get_session_reuse(tc))
 		(void) tls_reuse_session(tc);
 
@@ -390,7 +393,7 @@ int tls_start_tcp(struct tls_conn **ptc, struct tls *tls, struct tcp_conn *tcp,
 		goto out;
 
 	tc->tcp = mem_ref(tcp);
-	tc->tls = tls;
+	tc->tls = mem_ref(tls);
 
 	tc->biomet = bio_method_tcp();
 	if (!tc->biomet) {

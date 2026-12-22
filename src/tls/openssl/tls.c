@@ -3,6 +3,7 @@
  *
  * Copyright (C) 2010 Creytiv.com
  */
+#include <limits.h>
 #include <string.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -51,6 +52,7 @@ struct tls {
 	bool verify_client;  /**< Enable SIP TLS client verification   */
 	struct session_reuse reuse;
 	struct list certs;   /**< Certificates for SNI selection       */
+	enum tls_verr verr;  /**< Reason of the last refused server    */
 };
 
 /**
@@ -439,6 +441,55 @@ int tls_add_capem(const struct tls *tls, const char *capem)
 out:
 	X509_free(x509);
 	BIO_free(bio);
+
+	return err;
+}
+
+
+/**
+ * Add one trusted CA certificate given in DER format
+ *
+ * @param tls  TLS Context
+ * @param der  Trusted CA certificate, without any bytes after it
+ * @param len  Length of the certificate
+ *
+ * @return 0 if success, EINVAL if the certificate cannot be used. The TLS
+ *         context is unchanged then. wolfSSL refuses a certificate outside
+ *         its validity period here, OpenSSL only when it verifies a chain.
+ *
+ * @note A CA certificate that is not self-signed is only sufficient as the
+ *       end of a chain with wolfSSL, not with OpenSSL
+ */
+int tls_add_ca_der(struct tls *tls, const uint8_t *der, size_t len)
+{
+	X509_STORE *store;
+	X509 *x509;
+	const unsigned char *p = der;
+	int err = 0;
+
+	if (!tls || !der || !len || len > INT_MAX || !tls->ctx)
+		return EINVAL;
+
+	store = SSL_CTX_get_cert_store(tls->ctx);
+	if (!store)
+		return EINVAL;
+
+	x509 = d2i_X509(NULL, &p, (int)len);
+	if (!x509 || p != der + len) {
+		DEBUG_WARNING("Could not read DER certificate\n");
+		err = EINVAL;
+		goto out;
+	}
+
+	if (X509_STORE_add_cert(store, x509) != 1) {
+		DEBUG_WARNING("Could not add DER certificate\n");
+		err = EINVAL;
+	}
+
+ out:
+	X509_free(x509);
+	if (err)
+		ERR_clear_error();
 
 	return err;
 }
@@ -1134,6 +1185,133 @@ int tls_peer_verify(const struct tls_conn *tc)
 		return EAUTH;
 
 	return 0;
+}
+
+
+/**
+ * Get the reason why the last client handshake over TCP on a TLS context
+ * refused the certificate of the server. Each start of a handshake resets it,
+ * a TCP connection that fails before that does not.
+ *
+ * @param tls TLS Context
+ *
+ * @return Reason, TLS_VERR_NONE if the handshake did not fail or failed for
+ *         another reason than the certificate
+ */
+enum tls_verr tls_verify_error(const struct tls *tls)
+{
+	return tls ? tls->verr : TLS_VERR_NONE;
+}
+
+
+/**
+ * Reset the reason given by tls_verify_error()
+ *
+ * @param tls TLS Context
+ */
+void tls_verify_error_reset(struct tls *tls)
+{
+	tls->verr = TLS_VERR_NONE;
+}
+
+
+#ifdef USE_WOLFSSL
+/* wolfSSL's verify result is less exact than its error code: it is
+ * X509_V_ERR_INVALID_CA for any problem of an intermediate CA, and
+ * X509_V_OK if the server's certificate is refused for its key usage or
+ * key size. */
+static long verify_result(const SSL *ssl, int ssl_err)
+{
+	switch (ssl_err) {
+
+	case ASN_NO_SIGNER_E:
+	case ASN_SELF_SIGNED_E:
+		return X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
+
+	case ASN_SIG_CONFIRM_E:
+		return X509_V_ERR_CERT_SIGNATURE_FAILURE;
+
+	case ASN_AFTER_DATE_E:
+		return X509_V_ERR_CERT_HAS_EXPIRED;
+
+	case ASN_BEFORE_DATE_E:
+		return X509_V_ERR_CERT_NOT_YET_VALID;
+
+	case DOMAIN_NAME_MISMATCH:
+		return X509_V_ERR_HOSTNAME_MISMATCH;
+
+	case IPADDR_MISMATCH:
+		return X509_V_ERR_IP_ADDRESS_MISMATCH;
+
+	case KEYUSE_SIGNATURE_E:
+	case KEYUSE_ENCIPHER_E:
+	case EXTKEYUSE_AUTH_E:
+	case RSA_KEY_SIZE_E:
+	case ECC_KEY_SIZE_E:
+		return X509_V_ERR_CERT_REJECTED;
+
+	default:
+		return SSL_get_verify_result(ssl) == X509_V_OK ?
+			X509_V_OK : X509_V_ERR_CERT_REJECTED;
+	}
+}
+#else
+static long verify_result(const SSL *ssl, int ssl_err)
+{
+	(void)ssl_err;
+
+	return SSL_get_verify_result(ssl);
+}
+#endif
+
+
+/**
+ * Set the reason given by tls_verify_error() after a failed client handshake
+ *
+ * @param tls     TLS Context
+ * @param ssl     SSL object of the failed handshake
+ * @param ssl_err Error from SSL_get_error()
+ */
+void tls_verify_error_set(struct tls *tls, const SSL *ssl, int ssl_err)
+{
+	/* Without SSL_VERIFY_PEER a bad verify result does not end the
+	 * handshake, so something else did. */
+	if (!(SSL_get_verify_mode(ssl) & SSL_VERIFY_PEER))
+		return;
+
+	switch (verify_result(ssl, ssl_err)) {
+
+	case X509_V_OK:
+		tls->verr = TLS_VERR_NONE;
+		break;
+
+	case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT:
+	case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
+	case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
+	case X509_V_ERR_CERT_SIGNATURE_FAILURE:
+	case X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT:
+	case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN:
+	case X509_V_ERR_CERT_UNTRUSTED:
+		tls->verr = TLS_VERR_UNTRUSTED;
+		break;
+
+	case X509_V_ERR_CERT_HAS_EXPIRED:
+		tls->verr = TLS_VERR_EXPIRED;
+		break;
+
+	case X509_V_ERR_CERT_NOT_YET_VALID:
+		tls->verr = TLS_VERR_NOT_YET;
+		break;
+
+	case X509_V_ERR_HOSTNAME_MISMATCH:
+	case X509_V_ERR_IP_ADDRESS_MISMATCH:
+		tls->verr = TLS_VERR_NAME;
+		break;
+
+	default:
+		tls->verr = TLS_VERR_OTHER;
+		break;
+	}
 }
 
 

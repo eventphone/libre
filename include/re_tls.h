@@ -32,6 +32,16 @@ enum tls_resume_mode {
 	TLS_RESUMPTION_ALL	= TLS_RESUMPTION_IDS | TLS_RESUMPTION_TICKETS,
 };
 
+/** Why a client refused the certificate of the server */
+enum tls_verr {
+	TLS_VERR_NONE = 0,    /**< No certificate was refused            */
+	TLS_VERR_UNTRUSTED,   /**< No chain to a trusted CA certificate  */
+	TLS_VERR_EXPIRED,     /**< A certificate has expired             */
+	TLS_VERR_NOT_YET,     /**< A certificate is not valid yet        */
+	TLS_VERR_NAME,        /**< Issued to another host name or IP     */
+	TLS_VERR_OTHER,       /**< Any other reason                      */
+};
+
 struct tls_conn_d {
 	int (*verifyh) (int ok, void *arg);
 	void *arg;
@@ -43,6 +53,7 @@ int tls_add_ca(struct tls *tls, const char *cafile);
 int tls_add_cafile_path(struct tls *tls, const char *cafile,
 	const char *capath);
 int tls_add_capem(const struct tls *tls, const char *capem);
+int tls_add_ca_der(struct tls *tls, const uint8_t *der, size_t len);
 int tls_add_crlpem(const struct tls *tls, const char *pem);
 int tls_set_selfsigned_ec(struct tls *tls, const char *cn,
 	const char *curve_n);
@@ -65,6 +76,7 @@ int tls_peer_fingerprint(const struct tls_conn *tc, enum tls_fingerprint type,
 int tls_peer_common_name(const struct tls_conn *tc, char *cn, size_t size);
 int tls_set_verify_purpose(struct tls *tls, const char *purpose);
 int tls_peer_verify(const struct tls_conn *tc);
+enum tls_verr tls_verify_error(const struct tls *tls);
 int tls_srtp_keyinfo(const struct tls_conn *tc, enum srtp_suite *suite,
 		     uint8_t *cli_key, size_t cli_key_size,
 		     uint8_t *srv_key, size_t srv_key_size);
