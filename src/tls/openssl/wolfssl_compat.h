@@ -8,6 +8,7 @@
  */
 
 #include <wolfssl/error-ssl.h>
+#include <wolfssl/wolfcrypt/asn.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
 
 #ifndef SSL_verify_cb

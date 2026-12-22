@@ -982,6 +982,64 @@ static int verify_handshake(struct tls *cli_tls, const char *certfile,
 }
 
 
+/* With wolfSSL it is easy to trust a certificate for more than it is meant
+ * for: whoever has its key could issue certificates for any host. */
+int test_tls_add_ca_der_no_ca(void)
+{
+	static const struct {
+		const char *ca;
+		const char *server;  /* signed by the key of ca */
+		int err;
+	} testv[] = {
+		{"verify/ca-false.der",  "verify/server-cafalse.pem", EINVAL},
+		{"verify/ca-nosign.der", "verify/server-nosign.pem",  EINVAL},
+		{"verify/ca-v1.der",     NULL,                        EINVAL},
+		{"verify/ca-noku.der",   "verify/server-noku.pem",    0},
+		{"verify/ca.der",        "verify/server.pem",         0},
+	};
+	struct tls *tls = NULL;
+	struct mbuf *mb = NULL;
+	int err;
+
+	/* one context for all: a refusal must leave it usable */
+	err = tls_alloc(&tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+
+	for (size_t i = 0; i < RE_ARRAY_SIZE(testv); i++) {
+
+		mb = mbuf_alloc(1024);
+		if (!mb) {
+			err = ENOMEM;
+			goto out;
+		}
+
+		err = verify_ca_load(mb, testv[i].ca);
+		TEST_ERR(err);
+
+		err = tls_add_ca_der(tls, mb->buf, mb->end);
+		TEST_EQUALS(testv[i].err, err);
+		TEST_ASSERT(ERR_peek_error() == 0);
+		mb = mem_deref(mb);
+
+		if (!testv[i].server)
+			continue;
+
+		err = verify_handshake(tls, testv[i].server,
+				       "retest.server.org");
+		TEST_EQUALS(testv[i].err ? EPROTO : 0, err);
+		TEST_EQUALS(testv[i].err ? TLS_VERR_UNTRUSTED : TLS_VERR_NONE,
+			    tls_verify_error(tls));
+	}
+
+	err = 0;
+
+ out:
+	mem_deref(mb);
+	mem_deref(tls);
+	return err;
+}
+
+
 int test_tls_add_ca_der(void)
 {
 	struct tls *tls = NULL;
@@ -1081,6 +1139,11 @@ int test_tls_verify_error(void)
 		{"verify/server.pem", "127.0.0.2", TLS_VERR_NAME},
 		{"verify/server-client.pem", "retest.server.org",
 			TLS_VERR_OTHER},
+#ifdef USE_WOLFSSL
+		/* OpenSSL cannot load this one for the server */
+		{"verify/interm-broken.pem", "retest.server.org",
+			TLS_VERR_OTHER},
+#endif
 		/* a good handshake resets the reason */
 		{"verify/server.pem", "retest.server.org", TLS_VERR_NONE},
 	};

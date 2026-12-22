@@ -405,6 +405,10 @@ int tls_add_cafile_path(struct tls *tls, const char *cafile,
  * @param capem  Trusted CA as null-terminated string given in PEM format
  *
  * @return 0 if success, otherwise errorcode
+ *
+ * @note wolfSSL takes a certificate that is no CA as one: whoever has its key
+ *       can then issue certificates for any host. tls_add_ca_der() refuses
+ *       such a certificate.
  */
 int tls_add_capem(const struct tls *tls, const char *capem)
 {
@@ -446,6 +450,60 @@ out:
 }
 
 
+#ifdef USE_WOLFSSL
+/* wolfSSL takes any certificate it is given as a CA, so check that it is one.
+ * d2i_X509() cannot be used for it: it refuses root certificates with the
+ * serial number 0, of which there are some in public use. */
+static bool is_ca_der(const uint8_t *der, size_t len)
+{
+	struct DecodedCert *cert;
+	bool ca = false;
+
+	cert = mem_zalloc(sizeof(*cert), NULL);
+	if (!cert)
+		return false;
+
+	wc_InitDecodedCert(cert, der, (word32)len, NULL);
+
+	if (!wc_ParseCert(cert, CA_TYPE, NO_VERIFY, NULL))
+		ca = cert->isCA && (!cert->extKeyUsageSet ||
+				(cert->extKeyUsage & KEYUSE_KEY_CERT_SIGN));
+
+	wc_FreeDecodedCert(cert);
+	mem_deref(cert);
+
+	return ca;
+}
+
+
+static bool add_ca_der(SSL_CTX *ctx, const uint8_t *der, size_t len)
+{
+	return is_ca_der(der, len) &&
+		wolfSSL_CTX_load_verify_buffer(ctx, der, (long)len,
+				WOLFSSL_FILETYPE_ASN1) == WOLFSSL_SUCCESS;
+}
+#else
+static bool add_ca_der(SSL_CTX *ctx, const uint8_t *der, size_t len)
+{
+	X509_STORE *store = SSL_CTX_get_cert_store(ctx);
+	const unsigned char *p = der;
+	X509 *x509;
+	bool ok;
+
+	x509 = d2i_X509(NULL, &p, (long)len);
+
+	/* 1 is a CA by its basic constraints and, if it has one, its key
+	 * usage. The other values above 0 are guesses, e.g. for X.509 v1. */
+	ok = x509 && p == der + len && X509_check_ca(x509) == 1 &&
+		store && X509_STORE_add_cert(store, x509) == 1;
+
+	X509_free(x509);
+
+	return ok;
+}
+#endif
+
+
 /**
  * Add one trusted CA certificate given in DER format
  *
@@ -454,44 +512,27 @@ out:
  * @param len  Length of the certificate
  *
  * @return 0 if success, EINVAL if the certificate cannot be used. The TLS
- *         context is unchanged then. wolfSSL refuses a certificate outside
- *         its validity period here, OpenSSL only when it verifies a chain.
+ *         context is unchanged then. Refused are also certificates that are
+ *         no CA by their basic constraints (so any X.509 v1 certificate) or
+ *         whose key usage does not allow to sign certificates. wolfSSL
+ *         refuses a certificate outside its validity period here, OpenSSL
+ *         only when it verifies a chain.
  *
  * @note A CA certificate that is not self-signed is only sufficient as the
  *       end of a chain with wolfSSL, not with OpenSSL
  */
 int tls_add_ca_der(struct tls *tls, const uint8_t *der, size_t len)
 {
-	X509_STORE *store;
-	X509 *x509;
-	const unsigned char *p = der;
-	int err = 0;
-
 	if (!tls || !der || !len || len > INT_MAX || !tls->ctx)
 		return EINVAL;
 
-	store = SSL_CTX_get_cert_store(tls->ctx);
-	if (!store)
-		return EINVAL;
-
-	x509 = d2i_X509(NULL, &p, (int)len);
-	if (!x509 || p != der + len) {
-		DEBUG_WARNING("Could not read DER certificate\n");
-		err = EINVAL;
-		goto out;
-	}
-
-	if (X509_STORE_add_cert(store, x509) != 1) {
+	if (!add_ca_der(tls->ctx, der, len)) {
 		DEBUG_WARNING("Could not add DER certificate\n");
-		err = EINVAL;
+		ERR_clear_error();
+		return EINVAL;
 	}
 
- out:
-	X509_free(x509);
-	if (err)
-		ERR_clear_error();
-
-	return err;
+	return 0;
 }
 
 
@@ -1191,7 +1232,9 @@ int tls_peer_verify(const struct tls_conn *tc)
 /**
  * Get the reason why the last client handshake over TCP on a TLS context
  * refused the certificate of the server. Each start of a handshake resets it,
- * a TCP connection that fails before that does not.
+ * a TCP connection that fails before that does not. There is one reason per
+ * TLS context: handshakes at the same time on one context overwrite each
+ * other's.
  *
  * @param tls TLS Context
  *
@@ -1219,9 +1262,11 @@ void tls_verify_error_reset(struct tls *tls)
 /* wolfSSL's verify result is less exact than its error code: it is
  * X509_V_ERR_INVALID_CA for any problem of an intermediate CA, and
  * X509_V_OK if the server's certificate is refused for its key usage or
- * key size. */
-static long verify_result(const SSL *ssl, int ssl_err)
+ * key size, or if an intermediate CA cannot be parsed. */
+static long verify_result(SSL *ssl, int ssl_err)
 {
+	X509 *x509;
+
 	switch (ssl_err) {
 
 	case ASN_NO_SIGNER_E:
@@ -1250,13 +1295,23 @@ static long verify_result(const SSL *ssl, int ssl_err)
 	case ECC_KEY_SIZE_E:
 		return X509_V_ERR_CERT_REJECTED;
 
+	case ASN_PARSE_E:
+		/* Once the server's certificate has been accepted, it is a
+		 * bad signature in the handshake */
+		x509 = SSL_get_peer_certificate(ssl);
+		if (!x509)
+			return X509_V_ERR_CERT_REJECTED;
+
+		X509_free(x509);
+		return SSL_get_verify_result(ssl);
+
 	default:
 		return SSL_get_verify_result(ssl) == X509_V_OK ?
 			X509_V_OK : X509_V_ERR_CERT_REJECTED;
 	}
 }
 #else
-static long verify_result(const SSL *ssl, int ssl_err)
+static long verify_result(SSL *ssl, int ssl_err)
 {
 	(void)ssl_err;
 
@@ -1272,7 +1327,7 @@ static long verify_result(const SSL *ssl, int ssl_err)
  * @param ssl     SSL object of the failed handshake
  * @param ssl_err Error from SSL_get_error()
  */
-void tls_verify_error_set(struct tls *tls, const SSL *ssl, int ssl_err)
+void tls_verify_error_set(struct tls *tls, SSL *ssl, int ssl_err)
 {
 	/* Without SSL_VERIFY_PEER a bad verify result does not end the
 	 * handshake, so something else did. */
