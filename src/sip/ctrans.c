@@ -332,6 +332,11 @@ static bool response_matches(const struct sip_ctrans *ct,
 {
 	struct pl callid, cseq, num;
 
+	/* it comes back over the request's transport (18.2.2); taken from
+	 * another one, it would also set the dialog's transport */
+	if (msg->tp != ct->tp)
+		return false;
+
 	if (req_header(&callid, ct->mb, "Call-ID", "i") ||
 	    pl_cmp(&callid, &msg->callid))
 		return false;
