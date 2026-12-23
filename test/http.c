@@ -3312,6 +3312,7 @@ struct tlsname_test {
 	unsigned n_req;
 	uint16_t scode;
 	bool refuse;      /* the connection filter refuses every peer */
+	char host[64];    /* the Host header of the last request */
 	int err;
 };
 
@@ -3320,7 +3321,11 @@ static void tlsname_req_handler(struct http_conn *conn,
 				const struct http_msg *msg, void *arg)
 {
 	struct tlsname_test *t = arg;
-	(void)msg;
+	const struct http_hdr *hdr = http_msg_hdr(msg, HTTP_HDR_HOST);
+
+	t->host[0] = '\0';
+	if (hdr)
+		(void)pl_strcpy(&hdr->val, t->host, sizeof(t->host));
 
 	t->peer = *http_conn_peer(conn);
 	++t->n_req;
@@ -3348,7 +3353,8 @@ static void tlsname_free(struct tlsname_test *t)
 }
 
 
-/* Server with the certificate and key in `cert`, which the client trusts */
+/* Server with the certificate and key in `cert`, which the client trusts;
+ * NULL: a server without TLS */
 static int tlsname_alloc(struct tlsname_test *t, const char *cert)
 {
 	char path[256];
@@ -3356,7 +3362,9 @@ static int tlsname_alloc(struct tlsname_test *t, const char *cert)
 
 	memset(t, 0, sizeof(*t));
 
-	re_snprintf(path, sizeof(path), "%s/%s", test_datapath(), cert);
+	if (cert)
+		re_snprintf(path, sizeof(path), "%s/%s", test_datapath(),
+			    cert);
 
 	err = sa_set_str(&t->srv, "127.0.0.1", 0);
 	TEST_ERR(err);
@@ -3365,7 +3373,11 @@ static int tlsname_alloc(struct tlsname_test *t, const char *cert)
 	err = dns_server_alloc(&t->dns_srv, "127.0.0.1");
 	TEST_ERR(err);
 
-	err = https_listen(&t->sock, &t->srv, path, tlsname_req_handler, t);
+	if (cert)
+		err = https_listen(&t->sock, &t->srv, path,
+				   tlsname_req_handler, t);
+	else
+		err = http_listen(&t->sock, &t->srv, tlsname_req_handler, t);
 	TEST_ERR(err);
 
 	err = tcp_sock_local_get(http_sock_tcp(t->sock), &t->srv);
@@ -3377,22 +3389,25 @@ static int tlsname_alloc(struct tlsname_test *t, const char *cert)
 	err = http_client_alloc(&t->cli, t->dnsc);
 	TEST_ERR(err);
 
-	err = http_client_add_ca(t->cli, path);
-	TEST_ERR(err);
+	if (cert) {
+		err = http_client_add_ca(t->cli, path);
+		TEST_ERR(err);
+	}
 
  out:
 	return err;
 }
 
 
-/* GET https://`host`/ at the server's address and wait for the answer */
-static int tlsname_get(struct tlsname_test *t, const char *host)
+/* GET `scheme`://`host`/ at the server's address and wait for the answer */
+static int tlsname_get_scheme(struct tlsname_test *t, const char *scheme,
+			      const char *host)
 {
 	struct http_req *req = NULL;
 	char url[128];
 	int err;
 
-	re_snprintf(url, sizeof(url), "https://%s/", host);
+	re_snprintf(url, sizeof(url), "%s://%s/", scheme, host);
 
 	t->err = 0;
 	t->scode = 0;
@@ -3405,6 +3420,80 @@ static int tlsname_get(struct tlsname_test *t, const char *host)
 	mem_deref(req);
 
 	return err;
+}
+
+
+static int tlsname_get(struct tlsname_test *t, const char *host)
+{
+	return tlsname_get_scheme(t, "https", host);
+}
+
+
+struct host_case {
+	const char *uri;   /* the host and port of the URI */
+	const char *host;  /* the Host header it gives */
+};
+
+
+static int test_host_header(const char *cert, const char *scheme,
+			    const struct host_case *hcv, size_t hcc)
+{
+	struct tlsname_test t;
+	size_t i;
+	int err;
+
+	err = tlsname_alloc(&t, cert);
+	TEST_ERR(err);
+
+	for (i = 0; i < hcc; i++) {
+
+		err = tlsname_get_scheme(&t, scheme, hcv[i].uri);
+		TEST_ERR(err);
+		err = t.err;
+		TEST_ERR(err);
+		TEST_EQUALS(200, t.scode);
+		TEST_STRCMP(hcv[i].host, strlen(hcv[i].host),
+			    t.host, strlen(t.host));
+	}
+
+ out:
+	tlsname_free(&t);
+
+	return err;
+}
+
+
+/* The Host header names the port of the URI unless it is the scheme's
+ * default (RFC 9110, 7.2). The port of the address the request is sent to
+ * is the test server's and doesn't show up in it. */
+int test_http_client_host(void)
+{
+	static const struct host_case casev[] = {
+		{"a.test",         "a.test"},
+		{"a.test:80",      "a.test"},
+		{"a.test:443",     "a.test:443"},
+		{"a.test:8080",    "a.test:8080"},
+		{"127.0.0.1:8080", "127.0.0.1:8080"},
+		{"[::1]",          "[::1]"},
+		{"[::1]:8080",     "[::1]:8080"},
+	};
+
+	return test_host_header(NULL, "http", casev, RE_ARRAY_SIZE(casev));
+}
+
+
+int test_https_client_host(void)
+{
+	static const struct host_case casev[] = {
+		{"127.0.0.1",      "127.0.0.1"},
+		{"127.0.0.1:443",  "127.0.0.1"},
+		{"127.0.0.1:80",   "127.0.0.1:80"},
+		{"127.0.0.1:8443", "127.0.0.1:8443"},
+	};
+
+	/* names retest.server.org and 127.0.0.1 */
+	return test_host_header("sni/server-verifyhost.pem", "https", casev,
+				RE_ARRAY_SIZE(casev));
 }
 
 

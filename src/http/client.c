@@ -1035,6 +1035,7 @@ static int http_request_addr_v(struct http_req **reqp, struct http_cli *cli,
 	struct pl pl;
 	struct http_req *req;
 	uint16_t defport;
+	char port[8] = "";
 	struct sa sa;
 	bool ipv6;
 	bool secure;
@@ -1107,11 +1108,18 @@ static int http_request_addr_v(struct http_req **reqp, struct http_cli *cli,
 	}
 
 	ipv6 = sa_set(&sa, &http_uri.host, 0) == 0 && sa_af(&sa) == AF_INET6;
+
+	/* the port of the URI, not of addr, unless it is the scheme's
+	 * default (RFC 9110, 7.2 and 4.2.3) */
+	if (http_uri.port && http_uri.port != defport)
+		re_snprintf(port, sizeof(port), ":%u", http_uri.port);
+
 	err = mbuf_printf(req->mbreq,
 			  "%s %r HTTP/1.1\r\n"
-			  "Host: %s%r%s\r\n",
+			  "Host: %s%r%s%s\r\n",
 			  met, &http_uri.path,
-			  ipv6 ? "[" : "", &http_uri.host, ipv6 ? "]" : "");
+			  ipv6 ? "[" : "", &http_uri.host, ipv6 ? "]" : "",
+			  port);
 
 	if (fmt)
 		err |= mbuf_vprintf(req->mbreq, fmt, ap);

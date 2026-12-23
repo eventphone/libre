@@ -255,6 +255,8 @@ int test_http_server_resp_timeout(void);
 #ifdef USE_TLS
 int test_https_request_addr(void);
 int test_https_client_tls_name(void);
+int test_http_client_host(void);
+int test_https_client_host(void);
 int test_https_client_tls_reuse(void);
 int test_https_client_tls_change(void);
 int test_https_client_redirect(void);
