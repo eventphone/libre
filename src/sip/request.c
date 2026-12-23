@@ -740,7 +740,9 @@ static int sip_request_alloc(struct sip_request **reqp,
 	req->arg   = arg;
 
 	if (tp != SIP_TRANSP_NONE) {
+		/* the dialog's transport: DNS must not replace it */
 		req->tp = tp;
+		req->tp_selected = true;
 	}
 	else if (!msg_param_decode(&route->params, "transport", &pl)) {
 
