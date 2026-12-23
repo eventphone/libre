@@ -33,10 +33,13 @@ enum {
 struct sip_auth {
 	struct list realml;
 	sip_auth_h *authh;
+	sip_auth_route_h *routeh;	/* see sip_auth_set_guard() */
+	sip_auth_chall_h *challh;
 	void *arg;
 	bool ref;
 	int err;
 	bool taken;	/* a challenge of this response taken */
+	bool withheld;	/* the last request went without credentials */
 };
 
 
@@ -204,6 +207,13 @@ static bool auth_handler(const struct sip_hdr *hdr, const struct sip_msg *msg,
 		return false;
 	}
 
+	/* gx: a challenge the guard refuses is passed over in the same way */
+	if (auth->challh && !auth->challh(&ch.realm, &ch.algorithm,
+					  auth->arg)) {
+		auth->err = EAUTH;
+		return false;
+	}
+
 	/* One answer per realm. Of several challenges for it, SHA-256 is
 	 * taken over MD5 whatever their order: local policy as RFC 8760
 	 * section 2.4 allows, as an MD5 answer is the cheaper one to attack
@@ -305,6 +315,10 @@ int sip_auth_authenticate(struct sip_auth *auth, const struct sip_msg *msg)
 
 	auth->err = 0;
 	auth->taken = false;
+
+	/* gx: the answer would go where the credentials may not */
+	if (auth->withheld)
+		return EAUTH;
 
 	if (sip_msg_hdr_apply(msg, true, SIP_HDR_WWW_AUTHENTICATE,
 			      auth_handler, auth))
@@ -412,6 +426,68 @@ int sip_auth_alloc(struct sip_auth **authp, sip_auth_h *authh,
 	auth->ref   = ref;
 
 	*authp = auth;
+
+	return 0;
+}
+
+
+/**
+ * Limit where the credentials go and which challenges are answered. Both
+ * handlers get the argument of the authentication handler.
+ *
+ * @param auth   SIP Authentication state
+ * @param routeh Asked for each request with its next hop; false: it carries
+ *               no credentials, and a challenge to it isn't answered
+ *               (optional)
+ * @param challh Asked for each challenge; false: it is passed over, and
+ *               refused with EAUTH if no other is taken (optional)
+ */
+void sip_auth_set_guard(struct sip_auth *auth, sip_auth_route_h *routeh,
+			sip_auth_chall_h *challh)
+{
+	if (!auth)
+		return;
+
+	auth->routeh = routeh;
+	auth->challh = challh;
+}
+
+
+/* Whether a request to route carries auth's credentials */
+bool sip_auth_route_ok(struct sip_auth *auth, const struct uri *route)
+{
+	if (!auth)
+		return false;
+
+	auth->withheld = auth->routeh && !auth->routeh(route, auth->arg);
+
+	return !auth->withheld;
+}
+
+
+/**
+ * Get the realm and algorithm of the first challenge answered
+ *
+ * @param auth      SIP Authentication state
+ * @param realm     Set to the realm, valid until the next challenge
+ * @param algorithm Set to the algorithm, likewise
+ *
+ * @return 0 if success, ENOENT if no challenge was answered
+ */
+int sip_auth_answered(const struct sip_auth *auth, const char **realm,
+		      const char **algorithm)
+{
+	const struct realm *r;
+
+	if (!auth || !realm || !algorithm)
+		return EINVAL;
+
+	r = list_ledata(list_head(&auth->realml));
+	if (!r)
+		return ENOENT;
+
+	*realm	   = r->realm;
+	*algorithm = r->algorithm;
 
 	return 0;
 }

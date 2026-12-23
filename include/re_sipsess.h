@@ -70,6 +70,8 @@ int  sipsess_accept(struct sipsess **sessp, struct sipsess_sock *sock,
 int  sipsess_set_redirect_handler(struct sipsess *sess,
 				  sipsess_redirect_h *redirecth);
 int  sipsess_set_prack_handler(struct sipsess *sess, sipsess_prack_h *prackh);
+int  sipsess_set_auth_guard(struct sipsess *sess, sip_auth_route_h *routeh,
+			    sip_auth_chall_h *challh);
 int  sipsess_set_refused_handler(struct sipsess *sess,
 				 sipsess_refused_h *refusedh);
 

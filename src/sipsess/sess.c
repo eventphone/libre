@@ -232,6 +232,29 @@ int sipsess_set_prack_handler(struct sipsess *sess, sipsess_prack_h *prackh)
 
 
 /**
+ * Limit where the session's credentials go and which challenges it answers,
+ * see sip_auth_set_guard(). Set right after sipsess_connect() or
+ * sipsess_accept(), before any response is handled.
+ *
+ * @param sess   SIP Session
+ * @param routeh Next hop handler
+ * @param challh Challenge handler
+ *
+ * @return 0 if success, otherwise errorcode
+ */
+int sipsess_set_auth_guard(struct sipsess *sess, sip_auth_route_h *routeh,
+			   sip_auth_chall_h *challh)
+{
+	if (!sess)
+		return EINVAL;
+
+	sip_auth_set_guard(sess->auth, routeh, challh);
+
+	return 0;
+}
+
+
+/**
  * Set the handler for a re-INVITE of ours that ended without an
  * answer taken: a final response of 300 or more that isn't retried (401
  * or 407 answered with credentials, 491, 500 with Retry-After are), a

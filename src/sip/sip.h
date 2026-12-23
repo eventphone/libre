@@ -53,6 +53,10 @@ struct sip_keepalive {
 void sip_request_close(struct sip *sip);
 
 
+/* auth */
+bool sip_auth_route_ok(struct sip_auth *auth, const struct uri *route);
+
+
 /* ctrans */
 struct sip_ctrans;
 

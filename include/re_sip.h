@@ -279,6 +279,12 @@ typedef void(sip_cancel_h)(void *arg);
 typedef void(sip_exit_h)(void *arg);
 typedef int(sip_auth_h)(char **username, char **password, const char *realm,
 			void *arg);
+
+/** Whether requests to this next hop may carry the credentials */
+typedef bool(sip_auth_route_h)(const struct uri *route, void *arg);
+/** Whether a challenge may be answered; algorithm is "MD5" if it has none */
+typedef bool(sip_auth_chall_h)(const struct pl *realm,
+			       const struct pl *algorithm, void *arg);
 typedef bool(sip_hdr_h)(const struct sip_hdr *hdr, const struct sip_msg *msg,
 			void *arg);
 typedef void(sip_keepalive_h)(int err, void *arg);
@@ -377,6 +383,10 @@ int  sip_auth_authenticate(struct sip_auth *auth, const struct sip_msg *msg);
 int  sip_auth_alloc(struct sip_auth **authp, sip_auth_h *authh,
 		    void *arg, bool ref);
 
+void sip_auth_set_guard(struct sip_auth *auth, sip_auth_route_h *routeh,
+			sip_auth_chall_h *challh);
+int  sip_auth_answered(const struct sip_auth *auth, const char **realm,
+		       const char **algorithm);
 void sip_auth_reset(struct sip_auth *auth);
 int  sip_auth_encode(struct mbuf *mb, struct sip_auth *auth, const char *met,
 		     const char *uri);

@@ -693,6 +693,22 @@ const struct sa *sipreg_dst(const struct sipreg *reg)
 
 
 /**
+ * Get the realm and algorithm of the challenge the registration answered
+ *
+ * @param reg       SIP Registration client
+ * @param realm     Set to the realm, valid until the next challenge
+ * @param algorithm Set to the algorithm, likewise
+ *
+ * @return 0 if success, ENOENT if no challenge was answered
+ */
+int sipreg_auth_answered(const struct sipreg *reg, const char **realm,
+			 const char **algorithm)
+{
+	return reg ? sip_auth_answered(reg->auth, realm, algorithm) : EINVAL;
+}
+
+
+/**
  * Get the address in the Contact header of a SIP Registration client: the
  * address learned from the registrar when the Contact was rewritten (see
  * sipreg_set_contact_rewrite()), otherwise the local socket address

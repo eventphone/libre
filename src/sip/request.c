@@ -911,7 +911,7 @@ int sip_requestf(struct sip_request **reqp, struct sip *sip, bool stateful,
 
 	err = mbuf_write_str(mb, "Max-Forwards: 70\r\n");
 
-	if (auth)
+	if (sip_auth_route_ok(auth, route))
 		err |= sip_auth_encode(mb, auth, met, uri);
 
 	if (err)
@@ -974,7 +974,7 @@ int sip_drequestf(struct sip_request **reqp, struct sip *sip, bool stateful,
 
 	err = mbuf_write_str(mb, "Max-Forwards: 70\r\n");
 
-	if (auth)
+	if (sip_auth_route_ok(auth, sip_dialog_route(dlg)))
 		err |= sip_auth_encode(mb, auth, met, sip_dialog_uri(dlg));
 
 	err |= sip_dialog_encode(mb, dlg, cseq, met);
