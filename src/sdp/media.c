@@ -319,7 +319,7 @@ void sdp_media_align_formats(struct sdp_media *m, bool offer)
 
 			list_unlink(&lfmt->le);
 			list_prepend(&m->lfmtl, &lfmt->le, lfmt);
-			if (lfmt->pt > pt_offer)
+			if (lfmt->pt > pt_offer && lfmt->pt <= RTP_DYNPT_END)
 				pt_offer = lfmt->pt;
 		}
 	}
@@ -334,7 +334,7 @@ void sdp_media_align_formats(struct sdp_media *m, bool offer)
 
 			if (lfmt && !lfmt->sup) {
 				if (lfmt->pt >= RTP_DYNPT_START) {
-					mem_deref(lfmt->id);
+					lfmt->id = mem_deref(lfmt->id);
 					lfmt->pt = ++pt_offer;
 					re_sdprintf(&lfmt->id, "%i", lfmt->pt);
 				}
