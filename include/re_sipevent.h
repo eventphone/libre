@@ -85,6 +85,7 @@ typedef void (sipsub_notify_h)(struct sip *sip, const struct sip_msg *msg,
 typedef void (sipsub_close_h)(int err, const struct sip_msg *msg,
 			      const struct sipevent_substate *substate,
 			      void *arg);
+typedef void (sipsub_accept_h)(void *arg);
 
 int sipevent_subscribe(struct sipsub **subp, struct sipevent_sock *sock,
 		       const char *uri, const char *from_name,
@@ -120,6 +121,7 @@ int sipsub_set_auth_guard(struct sipsub *sub, sip_auth_route_h *routeh,
 			  sip_auth_chall_h *challh);
 
 bool sipsub_subscribed(const struct sipsub *sub);
+int sipsub_dialog_closed(struct sipsub *sub, sipsub_accept_h *accepth);
 void sipsub_abort(struct sipsub *sub);
 
 int sipevent_fork(struct sipsub **subp, struct sipsub *osub,

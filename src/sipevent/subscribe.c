@@ -58,6 +58,7 @@ static bool terminate(struct sipsub *sub)
 	sub->forkh      = NULL;
 	sub->notifyh    = internal_notify_handler;
 	sub->closeh     = internal_close_handler;
+	sub->accepth    = NULL;
 
 	if (sub->termwait) {
 		mem_ref(sub);
@@ -221,6 +222,9 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 		if (!sub->termconf)
 			sub->subscribed = true;
 
+		if (sub->accepth)
+			sub->accepth(sub->arg);
+
 		sub->failc = 0;
 
 		if (!sub->expires && !sub->termconf) {
@@ -255,6 +259,10 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 
 		case 401:
 		case 407:
+			/* nothing more goes into a closed dialog */
+			if (sub->dlg_closed)
+				break;
+
 			err = sip_auth_authenticate(sub->auth, msg);
 			if (err) {
 				err = (err == EAUTH) ? 0 : err;
@@ -664,6 +672,30 @@ int sipsub_set_auth_guard(struct sipsub *sub, sip_auth_route_h *routeh,
 bool sipsub_subscribed(const struct sipsub *sub)
 {
 	return sub && sub->subscribed;
+}
+
+
+/**
+ * The peer has sent the BYE of the call in whose dialog our REFER is still
+ * unanswered: its answer and NOTIFY, which that BYE overtook, are still
+ * taken. A challenge is final then, as nothing more may be sent in the
+ * dialog, and a NOTIFY may have a lower CSeq than the BYE.
+ *
+ * @param sub     SIP subscriber client
+ * @param accepth Called for a 2xx to the REFER, with the argument of the
+ *                other handlers (optional); must not free the subscription
+ *
+ * @return 0 if success, otherwise errorcode
+ */
+int sipsub_dialog_closed(struct sipsub *sub, sipsub_accept_h *accepth)
+{
+	if (!sub || sub->terminated)
+		return EINVAL;
+
+	sub->dlg_closed = true;
+	sub->accepth    = accepth;
+
+	return 0;
 }
 
 

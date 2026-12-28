@@ -183,12 +183,13 @@ static void notify_handler(struct sipevent_sock *sock,
 		}
 	}
 	else {
-		if (!sip_dialog_rseq_valid(sub->dlg, msg)) {
+		if (sip_dialog_rseq_valid(sub->dlg, msg)) {
+			(void)sip_dialog_update(sub->dlg, msg);
+		}
+		else if (!sub->dlg_closed) {
 			(void)sip_reply(sip, msg, 500, "Bad Sequence");
 			return;
 		}
-
-		(void)sip_dialog_update(sub->dlg, msg);
 	}
 
 	if (sub->refer_cseq >= 0 && !sub->id && pl_isset(&event.id)) {
