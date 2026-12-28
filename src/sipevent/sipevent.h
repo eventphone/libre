@@ -75,6 +75,7 @@ struct sipsub {
 	sipsub_close_h *closeh;
 	void *arg;
 	int32_t refer_cseq;
+	bool from_refer;        /* a REFER made it: no SUBSCRIBE */
 	uint32_t expires;
 	uint32_t failc;
 	bool subscribed;

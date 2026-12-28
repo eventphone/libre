@@ -71,7 +71,8 @@ static bool terminate(struct sipsub *sub)
 		return true;
 	}
 
-	if (sub->expires && sub->subscribed && !request(sub, true)) {
+	if (sub->expires && sub->subscribed && !sub->from_refer &&
+	    !request(sub, true)) {
 		mem_ref(sub);
 		return true;
 	}
@@ -138,8 +139,13 @@ static void tmr_handler(void *arg)
 }
 
 
+/* A REFER's subscription isn't refreshed: the notifier sets its time, and
+ * the answer to a SUBSCRIBE would pass for the REFER's. */
 void sipsub_reschedule(struct sipsub *sub, re_msec_t wait)
 {
+	if (sub->from_refer)
+		return;
+
 	tmr_start(&sub->tmr, wait, tmr_handler, sub);
 }
 
@@ -285,11 +291,14 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 
 	if (sub->terminated) {
 
-		if (!sub->expires || !sub->subscribed || request(sub, true))
+		if (!sub->expires || !sub->subscribed || sub->from_refer ||
+		    request(sub, true))
 			mem_deref(sub);
 	}
 	else {
-		if (sub->subscribed && ++sub->failc < RESUB_FAILC_MAX)
+		/* a refused REFER is final, also after a NOTIFY */
+		if (sub->subscribed && !sub->from_refer &&
+		    ++sub->failc < RESUB_FAILC_MAX)
 			sipsub_reschedule(sub, RESUB_FAIL_WAIT);
 		else
 			sipsub_terminate(sub, err, msg, NULL);
@@ -422,6 +431,7 @@ static int sipsub_alloc(struct sipsub **subp, struct sipevent_sock *sock,
 
 	sub->refer_cseq = -1;
 	sub->refer   = refer;
+	sub->from_refer = refer;
 	sub->sock    = mem_ref(sock);
 	sub->sip     = mem_ref(sock->sip);
 	sub->expires = expires;
@@ -719,6 +729,7 @@ int sipevent_fork(struct sipsub **subp, struct sipsub *osub,
 	sub->cuser   = mem_ref(osub->cuser);
 	sub->hdrs    = mem_ref(osub->hdrs);
 	sub->refer   = osub->refer;
+	sub->from_refer = osub->from_refer;
 	sub->sock    = mem_ref(osub->sock);
 	sub->sip     = mem_ref(osub->sip);
 	sub->expires = osub->expires;
