@@ -616,6 +616,29 @@ int sipevent_drefer(struct sipsub **subp, struct sipevent_sock *sock,
 }
 
 
+/**
+ * Limit where the subscription's credentials go and which challenges it
+ * answers, see sip_auth_set_guard(). Set right after sipevent_subscribe(),
+ * sipevent_refer() or their relatives, before any response is handled.
+ *
+ * @param sub    SIP subscriber client
+ * @param routeh Next hop handler
+ * @param challh Challenge handler
+ *
+ * @return 0 if success, otherwise errorcode
+ */
+int sipsub_set_auth_guard(struct sipsub *sub, sip_auth_route_h *routeh,
+			  sip_auth_chall_h *challh)
+{
+	if (!sub)
+		return EINVAL;
+
+	sip_auth_set_guard(sub->auth, routeh, challh);
+
+	return 0;
+}
+
+
 int sipevent_fork(struct sipsub **subp, struct sipsub *osub,
 		  const struct sip_msg *msg,
 		  sip_auth_h *authh, void *aarg, bool aref,
