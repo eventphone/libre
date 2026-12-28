@@ -395,14 +395,19 @@ static void udp_recv_handler(const struct sa *src, struct mbuf *mb, void *arg)
 {
 	struct dns_query *q = arg;
 	struct udp_sock *us;
+	struct dnsc *dnsc;
 
 	if (!reply_src_ok(q, src))
 		return;
 
+	/* the query's handler may drop the client's last user */
+	dnsc = mem_ref(q->dnsc);
+
 	/* The query may end (and close its socket) in reply_recv() */
 	us = mem_ref(sa_af(src) == AF_INET6 ? q->us6 : q->us);
-	(void)reply_recv(q->dnsc, mb, q);
+	(void)reply_recv(dnsc, mb, q);
 	mem_deref(us);
+	mem_deref(dnsc);
 }
 
 
@@ -775,15 +780,21 @@ static void udp_timeout_handler(void *arg)
 
  out:
 	if (err) {
+		/* the handler may drop the client's last user */
+		struct dnsc *dnsc = mem_ref(q->dnsc);
+
 		query_handler(q, err, NULL, NULL, NULL);
 		mem_deref(q);
+		mem_deref(dnsc);
 	}
 }
 
 
 static void hdl_tmr_cache(void *arg)
 {
-	struct list *l = arg;
+	/* a query's handler may drop the client's last user */
+	struct dnsc *dnsc = mem_ref(arg);
+	struct list *l = &dnsc->hdl_cache;
 	struct le *le;
 
 	LIST_FOREACH(l, le) {
@@ -800,6 +811,7 @@ static void hdl_tmr_cache(void *arg)
 		query_handler(q, 0, q->rrlv[0], q->rrlv[1], q->rrlv[2]);
 	}
 	list_flush(l);
+	mem_deref(dnsc);
 }
 
 
@@ -835,7 +847,7 @@ static bool query_cache_handler(struct dns_query *q)
 	hash_unlink(&q->le);
 	list_append(&q->dnsc->hdl_cache, &q->le_hdl, q);
 
-	tmr_start(&q->dnsc->hdl_tmr, 0, hdl_tmr_cache, &q->dnsc->hdl_cache);
+	tmr_start(&q->dnsc->hdl_tmr, 0, hdl_tmr_cache, q->dnsc);
 
 	return true;
 }
