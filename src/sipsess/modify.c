@@ -132,6 +132,12 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
  out:
 	mem_deref(desc);
 
+	/* our offer ended without any response: it is no longer open, or
+	 * every later one were refused, ours and the peer's. It is this
+	 * request's, as the peer's INVITE gets a 491 while one is out */
+	if (sess->neg_state == SDP_NEG_LOCAL_OFFER)
+		sess->neg_state = SDP_NEG_DONE;
+
 	if (sess->terminated)
 		mem_deref(sess);
 	else if (err == ETIMEDOUT)
