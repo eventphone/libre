@@ -1035,6 +1035,27 @@ void sip_request_cancel(struct sip_request *req)
 
 
 /**
+ * Give a SIP Request up at once: it isn't sent (again), its response
+ * handler isn't called and a late response matches nothing. The
+ * mem_deref() of a request that had a provisional response lets the
+ * transaction run on instead, which repeats a request other than INVITE
+ * until its final response or timeout. Takes the caller's reference.
+ * Not for an INVITE, which needs a CANCEL, and not from inside the
+ * request's own handlers.
+ *
+ * @param req SIP Request
+ */
+void sip_request_abort(struct sip_request *req)
+{
+	if (!req)
+		return;
+
+	req->provrecv = false;
+	mem_deref(req);
+}
+
+
+/**
  * Check if a provisional response was received for a SIP Request
  *
  * @param req SIP Request
