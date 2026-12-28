@@ -162,12 +162,25 @@ static void terminate(struct sip_ctrans *ct, int err)
 }
 
 
+/* The end of the transaction without a response. The response handler may
+ * drop the last user of the stack (a session that waited for its BYE after
+ * the application had let go of the stack), and the stack frees its
+ * transactions: it is held until this one is done with. */
+static void fail(struct sip_ctrans *ct, int err)
+{
+	struct sip *sip = mem_ref(ct->sip);
+
+	terminate(ct, err);
+	mem_deref(ct);
+	mem_deref(sip);
+}
+
+
 static void transport_handler(int err, void *arg)
 {
 	struct sip_ctrans *ct = arg;
 
-	terminate(ct, err);
-	mem_deref(ct);
+	fail(ct, err);
 }
 
 
@@ -175,8 +188,7 @@ static void tmr_handler(void *arg)
 {
 	struct sip_ctrans *ct = arg;
 
-	terminate(ct, ETIMEDOUT);
-	mem_deref(ct);
+	fail(ct, ETIMEDOUT);
 }
 
 
@@ -223,10 +235,8 @@ static void retransmit_handler(void *arg)
 	err = sip_transp_send(&ct->qent, ct->sip, NULL, ct->tp, &ct->dst,
 			      ct->host, ct->mb, connect_handler,
 			      transport_handler, ct);
-	if (err) {
-		terminate(ct, err);
-		mem_deref(ct);
-	}
+	if (err)
+		fail(ct, err);
 }
 
 
@@ -364,9 +374,12 @@ static bool response_handler(const struct sip_msg *msg, void *arg)
 	if (!response_matches(ct, msg))
 		return true;
 
+	/* as in fail() */
+	mem_ref(sip);
+
 	if (ct->invite) {
 		invite_response(ct, msg);
-		return true;
+		goto out;
 	}
 
 	switch (ct->state) {
@@ -394,6 +407,9 @@ static bool response_handler(const struct sip_msg *msg, void *arg)
 	default:
 		break;
 	}
+
+ out:
+	mem_deref(sip);
 
 	return true;
 }

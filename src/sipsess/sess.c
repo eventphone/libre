@@ -152,8 +152,9 @@ static void destructor(void *arg)
 	mem_deref(sess->hdrs);
 	mem_deref(sess->desc);
 	mem_deref(sess->sock);
-	mem_deref(sess->sip);
+	/* before the stack, whose end frees its transactions */
 	mem_deref(sess->st);
+	mem_deref(sess->sip);
 }
 
 

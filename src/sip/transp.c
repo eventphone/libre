@@ -823,8 +823,13 @@ static void tcp_estab_handler(void *arg)
 {
 	struct sip_conn *conn = arg;
 	struct list ql = LIST_INIT;
+	struct sip *sip = mem_ref(conn->sip);
 	struct le *le;
 	int err;
+
+	/* an entry's handler may close the connection, or drop the last
+	 * user of the stack, while others wait */
+	mem_ref(conn);
 
 #ifdef WIN32
 	tcp_conn_local_get(conn->tc, &conn->laddr);
@@ -844,7 +849,7 @@ static void tcp_estab_handler(void *arg)
 
 		list_unlink(&qent->le);
 
-		trace_send(conn->sip,
+		trace_send(sip,
 			   conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
 			   conn,
 			   &conn->paddr, qent->mb);
@@ -860,6 +865,9 @@ static void tcp_estab_handler(void *arg)
 		if (err)
 			transph(err, targ);
 	}
+
+	mem_deref(conn);
+	mem_deref(sip);
 }
 
 
