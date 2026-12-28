@@ -207,9 +207,13 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 		}
 		else {
 			/* Ignore 2xx responses for other dialogs
-			 * if forking is disabled */
-			if (!sip_dialog_cmp(sub->dlg, msg))
+			 * if forking is disabled. A subscription already
+			 * terminated waited for this response only. */
+			if (!sip_dialog_cmp(sub->dlg, msg)) {
+				if (sub->terminated)
+					goto out;
 				return;
+			}
 
 			(void)sip_dialog_update(sub->dlg, msg);
 		}

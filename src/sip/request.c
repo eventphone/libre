@@ -1039,7 +1039,9 @@ void sip_request_cancel(struct sip_request *req)
  * handler isn't called and a late response matches nothing. The
  * mem_deref() of a request that had a provisional response lets the
  * transaction run on instead, which repeats a request other than INVITE
- * until its final response or timeout. Takes the caller's reference.
+ * until its final response or timeout. Takes the caller's reference. The
+ * pointer given as reqp when the request was sent is set to NULL, if it is
+ * stateful and one was given; any other copy is the caller's to clear.
  * Not for an INVITE, which needs a CANCEL, and not from inside the
  * request's own handlers.
  *
