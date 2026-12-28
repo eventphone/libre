@@ -119,6 +119,9 @@ int sipevent_drefer(struct sipsub **subp, struct sipevent_sock *sock,
 int sipsub_set_auth_guard(struct sipsub *sub, sip_auth_route_h *routeh,
 			  sip_auth_chall_h *challh);
 
+bool sipsub_subscribed(const struct sipsub *sub);
+void sipsub_abort(struct sipsub *sub);
+
 int sipevent_fork(struct sipsub **subp, struct sipsub *osub,
 		  const struct sip_msg *msg,
 		  sip_auth_h *authh, void *aarg, bool aref,

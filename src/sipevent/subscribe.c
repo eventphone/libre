@@ -639,6 +639,42 @@ int sipsub_set_auth_guard(struct sipsub *sub, sip_auth_route_h *routeh,
 }
 
 
+/**
+ * Whether the subscription stands: the notifier accepted it, with a 2xx to
+ * the SUBSCRIBE or REFER or with a NOTIFY before that, and hasn't ended it.
+ *
+ * @param sub SIP subscriber client
+ *
+ * @return True if it stands, otherwise false
+ */
+bool sipsub_subscribed(const struct sipsub *sub)
+{
+	return sub && sub->subscribed;
+}
+
+
+/**
+ * Give the subscription up without a message: the mem_deref() after it
+ * sends no SUBSCRIBE with Expires: 0. A request still running keeps the
+ * object until it ends. The notifier's next NOTIFY gets a 481, which ends
+ * the subscription there (RFC 6665 4.2.2). The handlers aren't called
+ * any more once the caller has dropped its reference. Not from inside a
+ * handler.
+ *
+ * @param sub SIP subscriber client
+ */
+void sipsub_abort(struct sipsub *sub)
+{
+	if (!sub)
+		return;
+
+	/* as after a NOTIFY with "terminated": a 2xx that is still to come
+	 * doesn't bring the subscription back */
+	sub->subscribed = false;
+	sub->termconf   = true;
+}
+
+
 int sipevent_fork(struct sipsub **subp, struct sipsub *osub,
 		  const struct sip_msg *msg,
 		  sip_auth_h *authh, void *aarg, bool aref,
