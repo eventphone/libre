@@ -21,10 +21,12 @@
 
 enum {
 	DEFAULT_EXPIRES = 3600,
-	RESUB_FAIL_WAIT = 60000,
 	RESUB_FAILC_MAX = 7,
 	NOTIFY_TIMEOUT  = 10000,
 };
+
+/* gx: beyond an enum constant with a 16-bit int */
+#define RESUB_FAIL_WAIT 60000ul
 
 
 static int request(struct sipsub *sub, bool reset_ls);
@@ -136,7 +138,7 @@ static void tmr_handler(void *arg)
 }
 
 
-void sipsub_reschedule(struct sipsub *sub, uint64_t wait)
+void sipsub_reschedule(struct sipsub *sub, re_msec_t wait)
 {
 	tmr_start(&sub->tmr, wait, tmr_handler, sub);
 }
@@ -344,12 +346,12 @@ static int request(struct sipsub *sub, bool reset_ls)
 				     sub->dlg, 0, sub->auth,
 				     send_handler, response_handler, sub,
 				     "Event: %H\r\n"
-				     "Expires: %u\r\n"
+				     "Expires: %lu\r\n"
 				     "%s"
 				     "Content-Length: 0\r\n"
 				     "\r\n",
 				     print_event, sub,
-				     sub->expires,
+				     (unsigned long)sub->expires,
 				     sub->hdrs);
 	}
 }

@@ -208,17 +208,17 @@ static int print_substate(struct re_printf *pf, const struct sipnot *not)
 				 sipevent_reason_name(not->reason));
 
 		if (not->retry_after)
-			err |= re_hprintf(pf, ";retry-after=%u",
-					  not->retry_after);
+			err |= re_hprintf(pf, ";retry-after=%lu",
+					  (unsigned long)not->retry_after);
 	}
 	else {
 		uint32_t expires;
 
 		expires = (uint32_t)(tmr_get_expire(&not->tmr) / 1000);
 
-		err = re_hprintf(pf, "%s;expires=%u",
+		err = re_hprintf(pf, "%s;expires=%lu",
 				 sipevent_substate_name(not->substate),
-				 expires);
+				 (unsigned long)expires);
 	}
 
 	return err;
@@ -295,11 +295,11 @@ int sipnot_reply(struct sipnot *not, const struct sip_msg *msg,
 
 	return sip_treplyf(NULL, NULL, not->sip, msg, true, scode, reason,
 			   "%H"
-			   "Expires: %u\r\n"
+			   "Expires: %lu\r\n"
 			   "Content-Length: 0\r\n"
 			   "\r\n",
 			   sip_contact_print, &contact,
-			   expires);
+			   (unsigned long)expires);
 }
 
 
@@ -330,7 +330,8 @@ int sipevent_accept(struct sipnot **notp, struct sipevent_sock *sock,
 		if (err)
 			goto out;
 
-		err = re_sdprintf(&not->id, "%u", msg->cseq.num);
+		err = re_sdprintf(&not->id, "%lu",
+				  (unsigned long)msg->cseq.num);
 		if (err)
 			goto out;
 	}

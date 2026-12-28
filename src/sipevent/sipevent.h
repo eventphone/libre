@@ -87,6 +87,6 @@ struct sipsub {
 struct sipsub *sipsub_find(struct sipevent_sock *sock,
 			   const struct sip_msg *msg,
 			   const struct sipevent_event *evt, bool full);
-void sipsub_reschedule(struct sipsub *sub, uint64_t wait);
+void sipsub_reschedule(struct sipsub *sub, re_msec_t wait);
 void sipsub_terminate(struct sipsub *sub, int err, const struct sip_msg *msg,
 		      const struct sipevent_substate *substate);
