@@ -654,24 +654,35 @@ bool sipsub_subscribed(const struct sipsub *sub)
 
 
 /**
- * Give the subscription up without a message: the mem_deref() after it
- * sends no SUBSCRIBE with Expires: 0. A request still running keeps the
- * object until it ends. The notifier's next NOTIFY gets a 481, which ends
- * the subscription there (RFC 6665 4.2.2). The handlers aren't called
- * any more once the caller has dropped its reference. Not from inside a
- * handler.
+ * Give the subscription up at once and without a message: a request still
+ * running isn't sent again, nothing that comes later matches the
+ * subscription, and the mem_deref() that must follow frees it, without a
+ * SUBSCRIBE with Expires: 0. The notifier's next NOTIFY gets a 481, which
+ * ends the subscription there (RFC 6665 4.2.2). Not from inside a handler.
  *
  * @param sub SIP subscriber client
  */
 void sipsub_abort(struct sipsub *sub)
 {
+	bool held;
+
 	if (!sub)
 		return;
 
-	/* as after a NOTIFY with "terminated": a 2xx that is still to come
-	 * doesn't bring the subscription back */
+	/* terminate() took a reference for the request or the last NOTIFY
+	 * it still waited for */
+	held = sub->terminated && (sub->req || sub->termwait);
+
+	/* clears sub->req */
+	sip_request_abort(sub->req);
+	tmr_cancel(&sub->tmr);
+	hash_unlink(&sub->he);
+
+	sub->termwait   = false;
 	sub->subscribed = false;
-	sub->termconf   = true;
+
+	if (held)
+		mem_deref(sub);
 }
 
 
