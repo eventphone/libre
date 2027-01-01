@@ -68,6 +68,8 @@ int  sip_ctrans_request(struct sip_ctrans **ctp, struct sip *sip,
 			sip_conn_h *connh,
 			sip_resp_h *resph, void *arg);
 int  sip_ctrans_cancel(struct sip_ctrans *ct);
+bool sip_ctrans_waits(const struct sip_ctrans *ct);
+bool sip_ctrans_drop(struct sip_ctrans *ct);
 int  sip_ctrans_init(struct sip *sip, uint32_t sz);
 int  sip_ctrans_debug(struct re_printf *pf, const struct sip *sip);
 
@@ -79,6 +81,8 @@ int  sip_strans_debug(struct re_printf *pf, const struct sip *sip);
 
 /* transp */
 struct sip_connqent;
+
+bool sip_connqent_waits(const struct sip_connqent *qent);
 
 typedef void(sip_transp_h)(int err, void *arg);
 

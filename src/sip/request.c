@@ -1027,6 +1027,9 @@ void sip_request_cancel(struct sip_request *req)
 	if (!req->provrecv) {
 		if (str_cmp(req->met, "INVITE"))
 			req->ct = mem_deref(req->ct);
+		else
+			/* nobody has seen it if it waits for its connection */
+			(void)sip_ctrans_drop(req->ct);
 		return;
 	}
 
@@ -1067,6 +1070,20 @@ void sip_request_abort(struct sip_request *req)
 bool sip_request_provrecv(const struct sip_request *req)
 {
 	return req ? req->provrecv : false;
+}
+
+
+/**
+ * Check if a SIP Request still waits to be sent: for the lookup of its next
+ * hop's address, or for the connection to it
+ *
+ * @param req SIP Request
+ *
+ * @return True if nothing of it was sent yet, false otherwise
+ */
+bool sip_request_waits(const struct sip_request *req)
+{
+	return req && (!req->ct || sip_ctrans_waits(req->ct));
 }
 
 

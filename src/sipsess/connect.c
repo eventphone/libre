@@ -89,6 +89,10 @@ static void invite_resp_handler(int err, const struct sip_msg *msg, void *arg)
 	if (!sess)
 		return;
 
+	/* never sent, as no connection came up: a timeout for the caller */
+	if (err == EHOSTUNREACH)
+		err = ETIMEDOUT;
+
 	if (!msg || err || sip_request_loops(&sess->ls, msg->scode))
 		goto out;
 

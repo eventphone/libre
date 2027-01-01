@@ -119,6 +119,7 @@ struct sip_connqent {
 	struct sip_connqent **qentp;
 	sip_transp_h *transph;
 	void *arg;
+	bool sent;         /* written to the connection */
 };
 
 
@@ -179,6 +180,14 @@ static void qent_destructor(void *arg)
 
 	list_unlink(&qent->le);
 	mem_deref(qent->mb);
+}
+
+
+/* Whether the message still waits for its connection to come up (or that
+ * connection is gone): none of it has left. */
+bool sip_connqent_waits(const struct sip_connqent *qent)
+{
+	return qent && !qent->sent;
 }
 
 
@@ -859,6 +868,7 @@ static void tcp_estab_handler(void *arg)
 			   &conn->paddr, qent->mb);
 
 		err = tcp_send(conn->tc, qent->mb);
+		qent->sent = true;
 
 		/* an entry owned by a transaction stays for conn_close() */
 		if (qent->qentp)
@@ -978,6 +988,7 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 	struct sip_conn *conn, *new_conn = NULL;
 	struct sip_conncfg *conncfg;
 	struct sip_connqent *qent;
+	bool sent = false;
 	int err = 0;
 
 #ifndef USE_TLS
@@ -1003,6 +1014,7 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 
 		/* keep the transport handler for conn_close() */
 		mb = NULL;
+		sent = true;
 		goto enqueue;
 	}
 
@@ -1112,6 +1124,7 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 	qent->mb = mem_ref(mb);
 	qent->transph = transph ? transph : internal_transport_handler;
 	qent->arg = arg;
+	qent->sent = sent;
 
 	if (qentp) {
 		qent->qentp = qentp;

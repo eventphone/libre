@@ -362,6 +362,7 @@ void sip_request_abort(struct sip_request *req);
 bool sip_request_loops(struct sip_loopstate *ls, uint16_t scode);
 void sip_loopstate_reset(struct sip_loopstate *ls);
 bool sip_request_provrecv(const struct sip_request *req);
+bool sip_request_waits(const struct sip_request *req);
 
 
 /* reply */

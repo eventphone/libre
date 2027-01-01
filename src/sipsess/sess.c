@@ -373,6 +373,20 @@ struct sip_dialog *sipsess_dialog(const struct sipsess *sess)
 
 
 /**
+ * Check if our INVITE or re-INVITE still waits to be sent: for an address
+ * lookup, or for its connection to come up
+ *
+ * @param sess      SIP Session
+ *
+ * @return True if one is out and nothing of it was sent yet
+ */
+bool sipsess_invite_waits(const struct sipsess *sess)
+{
+	return sess && sip_request_waits(sess->req);
+}
+
+
+/**
  * Set extra SIP headers for inclusion in Session "close" messages
  * like BYE and 200 OK. Multiple headers can be included.
  *

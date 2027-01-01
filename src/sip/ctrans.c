@@ -146,6 +146,18 @@ static void dummy_handler(int err, const struct sip_msg *msg, void *arg)
 }
 
 
+/* An INVITE that never left, as its connection didn't come up in time, is
+ * no INVITE the peer left unanswered: EHOSTUNREACH in place of ETIMEDOUT,
+ * which would end a dialog (RFC 3261 14.1). */
+static int unsent_err(const struct sip_ctrans *ct, int err)
+{
+	if (err == ETIMEDOUT && ct->invite && sip_ctrans_waits(ct))
+		return EHOSTUNREACH;
+
+	return err;
+}
+
+
 static void terminate(struct sip_ctrans *ct, int err)
 {
 	switch (ct->state) {
@@ -170,7 +182,7 @@ static void fail(struct sip_ctrans *ct, int err)
 {
 	struct sip *sip = mem_ref(ct->sip);
 
-	terminate(ct, err);
+	terminate(ct, unsent_err(ct, err));
 	mem_deref(ct);
 	mem_deref(sip);
 }
@@ -189,6 +201,14 @@ static void tmr_handler(void *arg)
 	struct sip_ctrans *ct = arg;
 
 	fail(ct, ETIMEDOUT);
+}
+
+
+static void drop_handler(void *arg)
+{
+	struct sip_ctrans *ct = arg;
+
+	fail(ct, ECONNABORTED);
 }
 
 
@@ -509,6 +529,28 @@ int sip_ctrans_cancel(struct sip_ctrans *ct)
 	mem_deref(mb);
 
 	return err;
+}
+
+
+bool sip_ctrans_waits(const struct sip_ctrans *ct)
+{
+	return ct && sip_connqent_waits(ct->qent);
+}
+
+
+/* Drops a request that still waits for its connection: it is never sent,
+ * and the response handler gets ECONNABORTED from a timer. -> false, and
+ * nothing happens, if it was sent. */
+bool sip_ctrans_drop(struct sip_ctrans *ct)
+{
+	if (!sip_ctrans_waits(ct))
+		return false;
+
+	ct->qent = mem_deref(ct->qent);
+	tmr_cancel(&ct->tmre);
+	tmr_start(&ct->tmr, 0, drop_handler, ct);
+
+	return true;
 }
 
 
