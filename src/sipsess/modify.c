@@ -22,7 +22,17 @@ static void tmr_handler(void *arg)
 {
 	struct sipsess *sess = arg;
 
-	(void)sipsess_reinvite(sess, true);
+	sipsess_reinvite_due(sess);
+}
+
+
+/* Only 1xx for 64*T1: the re-INVITE is cancelled, and its 487, or the
+ * silence after the CANCEL, settles the offer */
+static void final_handler(void *arg)
+{
+	struct sipsess *sess = arg;
+
+	sip_request_cancel(sess->req);
 }
 
 
@@ -36,15 +46,21 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 	bool taken = false;  /* for the refused handler */
 	bool no_answer = false;
 
+	if (msg && !err && msg->scode < 200) {
+		if (!sess->terminated && !tmr_isrunning(&sess->tmr_final))
+			tmr_start(&sess->tmr_final, 64 * SIP_T1,
+				  final_handler, sess);
+		return;
+	}
+
+	tmr_cancel(&sess->tmr_final);
+
 	if (!msg || err || sip_request_loops(&sess->ls, msg->scode))
 		goto out;
 
 	sdp = mbuf_get_left(msg->mb) > 0;
 
-	if (msg->scode < 200) {
-		return;
-	}
-	else if (msg->scode < 300) {
+	if (msg->scode < 300) {
 
 		(void)sip_dialog_update(sess->dlg, msg);
 
@@ -152,9 +168,19 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 	else if (err == ETIMEDOUT)
 		sipsess_terminate(sess, err, NULL);
 	else {
+		int perr = 0;
+
 		if (sess->modify_pending)
-			(void)sipsess_reinvite(sess, true);
-		else
+			perr = sipsess_reinvite(sess, true);
+		if (perr) {
+			/* the offer held back can't go out: reported
+			 * with this one */
+			sess->modify_pending = false;
+			taken = false;
+			err = perr;
+			msg = NULL;
+		}
+		if (!sess->req)
 			sess->desc = mem_deref(sess->desc);
 
 		/* the re-INVITE ended without an answer taken */
@@ -210,6 +236,27 @@ int sipsess_reinvite(struct sipsess *sess, bool reset_ls)
 	}
 
 	return err;
+}
+
+
+/* Sends an offer that waited; one that can't be sent is refused, or it
+ * would stay open. Last in the caller, for the refused handler. */
+void sipsess_reinvite_due(struct sipsess *sess)
+{
+	int err;
+
+	if (sess->req)
+		return;  /* its response sends the offer */
+
+	err = sipsess_reinvite(sess, true);
+	if (!err)
+		return;
+
+	sess->modify_pending = false;
+	sess->desc = mem_deref(sess->desc);
+
+	if (sess->refusedh)
+		sess->refusedh(err, NULL, sess->arg);
 }
 
 

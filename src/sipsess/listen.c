@@ -160,11 +160,15 @@ static void ack_handler(struct sipsess_sock *sock, const struct sip_msg *msg)
 		err = sess->answerh(msg, sess->arg);
 	}
 
+	if (sess->established) {
+		/* last, for the refused handler */
+		if (sess->modify_pending && !sess->replyl.head)
+			sipsess_reinvite_due(sess);
+		return;
+	}
+
 	if (sess->modify_pending && !sess->replyl.head)
 		(void)sipsess_reinvite(sess, true);
-
-	if (sess->established)
-		return;
 
 	sess->msg = mem_deref((void *)sess->msg);
 	sess->established = true;

@@ -79,6 +79,7 @@ static bool termwait(struct sipsess *sess)
 	sess->arg     = sess;
 
 	tmr_cancel(&sess->tmr);
+	tmr_cancel(&sess->tmr_final);
 
 	if (sess->st) {
 		(void)sip_treply(&sess->st, sess->sip, sess->msg,
@@ -140,6 +141,7 @@ static void destructor(void *arg)
 
 	hash_unlink(&sess->he);
 	tmr_cancel(&sess->tmr);
+	tmr_cancel(&sess->tmr_final);
 	list_flush(&sess->replyl);
 	list_flush(&sess->requestl);
 	mem_deref((void *)sess->msg);

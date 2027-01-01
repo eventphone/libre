@@ -8,6 +8,7 @@
 struct sipsess {
 	struct le he;
 	struct tmr tmr;
+	struct tmr tmr_final;  /* a re-INVITE's final response is due */
 	struct list replyl;
 	struct list requestl;
 	struct sip_loopstate ls;
@@ -101,6 +102,7 @@ int  sipsess_reply_ack(struct sipsess *sess, const struct sip_msg *msg);
 int  sipsess_reply_prack(struct sipsess *sess, const struct sip_msg *msg,
 			 bool *awaiting_prack);
 int  sipsess_reinvite(struct sipsess *sess, bool reset_ls);
+void sipsess_reinvite_due(struct sipsess *sess);
 int  sipsess_update(struct sipsess *sess);
 int  sipsess_bye(struct sipsess *sess, bool reset_ls);
 int  sipsess_request_alloc(struct sipsess_request **reqp, struct sipsess *sess,
