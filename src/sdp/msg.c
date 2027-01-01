@@ -3,6 +3,7 @@
  *
  * Copyright (C) 2010 Creytiv.com
  */
+#include <string.h>
 #include <re_types.h>
 #include <re_fmt.h>
 #include <re_mem.h>
@@ -187,6 +188,11 @@ static int media_decode(struct sdp_media **mp, struct sdp_session *sess,
 	struct sdp_media *m;
 	uint16_t pn;
 	int err;
+
+	/* No NUL octet (RFC 4566, 9): the strings made of the fields would
+	 * end there, and our answer repeat a part of one */
+	if (memchr(pl->p, '\0', pl->l))
+		return EBADMSG;
 
 	if (re_regex(pl->p, pl->l, "[a-z]+ [^ ]+ [^ ]+[^]*",
 		     &name, &port, &proto, &fmtv))
