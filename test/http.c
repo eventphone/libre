@@ -824,6 +824,14 @@ static void http_resp_handler(int err, const struct http_msg *msg, void *arg)
 	TEST_ASSERT(!msg->met.p);
 	TEST_ASSERT(!msg->path.p);
 	TEST_ASSERT(!msg->prm.p);
+
+	/* a client certificate is not requested for now */
+	if (t->cert_auth) {
+		TEST_EQUALS(403, msg->scode);
+		re_cancel();
+		goto out;
+	}
+
 	TEST_EQUALS(200, msg->scode);
 	TEST_STRCMP("OK", 2, msg->reason.p, msg->reason.l);
 	/* chunked: no Content-Length */
@@ -1156,10 +1164,10 @@ static int test_http_loop_base(bool secure, const char *met, bool http_conn,
 		}
 
 		/* verify results after HTTP traffic */
-		TEST_EQUALS(i, t.n_request);
+		TEST_EQUALS(t.cert_auth ? 0 : i, t.n_request);
 		TEST_EQUALS(i, t.n_response);
 
-		if (t.mb_body)
+		if (t.mb_body && !t.cert_auth)
 			TEST_STRCMP("abcdefghijklmnopqrstuvwxyz", 26,
 				t.mb_body->buf, t.mb_body->end);
 

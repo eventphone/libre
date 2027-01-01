@@ -266,6 +266,17 @@ static enum re_https_verify_msg verify_msg(struct http_conn *conn,
 	if (res == HTTPS_MSG_IGNORE && conn->pending == pending)
 		--conn->pending;
 
+	/* Not safe yet: the request would be handled before the client has
+	 * proven that it has the certificate's key, and http_verify_handler()
+	 * can run after its argument is freed. Refused until both are solved;
+	 * what follows is not reached. */
+	if (res == HTTPS_MSG_REQUEST_CERT) {
+		if (conn->pending == pending)
+			(void)http_ereply(conn, 403, "Forbidden");
+
+		return HTTPS_MSG_IGNORE;
+	}
+
 	if (res == HTTPS_MSG_REQUEST_CERT) {
 
 		d = mem_zalloc(sizeof(*d), verify_msg_destructor);
@@ -698,6 +709,10 @@ int https_listen(struct http_sock **sockp, const struct sa *laddr,
  * should be requested from the client or not.
  * E.g. This decision can done based on the http path contained in
  * struct http_msg.
+ *
+ * A certificate is not requested for now: a request for which the handler
+ * returns HTTPS_MSG_REQUEST_CERT gets 403 Forbidden, or no reply at all if
+ * the handler has sent one on this connection itself.
  *
  * @param sock 		HTTP socket
  * @param verifyh 	Verify handler called before the https request
