@@ -315,6 +315,9 @@ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh);
 void sip_set_reqfilter(struct sip *sip, sip_msg_h *filterh, void *arg);
 typedef void(sip_connclose_h)(enum sip_transp tp, const struct sa *paddr,
 			      void *arg);
+typedef const char *(sip_connhost_h)(const struct sa *dst, void *arg);
+void sip_set_connhost_handler(struct sip *sip, sip_connhost_h *hosth,
+			      void *arg);
 void sip_set_connclose_handler(struct sip *sip, sip_connclose_h *closeh,
 			       void *arg);
 

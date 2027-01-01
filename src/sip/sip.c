@@ -366,6 +366,27 @@ void sip_set_connclose_handler(struct sip *sip, sip_connclose_h *closeh,
 }
 
 
+/**
+ * Set a handler that names the server at an address. A new TLS connection
+ * for a request to an address (a dialog's route often is one, the peer's
+ * Contact) then verifies that name in place of the address.
+ *
+ * @param sip    SIP stack instance
+ * @param hosth  Returns the server's name, or NULL to verify the address;
+ *               NULL for no handler
+ * @param arg    Handler argument
+ */
+void sip_set_connhost_handler(struct sip *sip, sip_connhost_h *hosth,
+			      void *arg)
+{
+	if (!sip)
+		return;
+
+	sip->connhosth = hosth;
+	sip->connhostarg = arg;
+}
+
+
 struct sip_conncfg *sip_conncfg_find(struct sip *sip,
 				     const struct sa *paddr)
 {

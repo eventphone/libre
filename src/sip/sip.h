@@ -28,6 +28,8 @@ struct sip {
 	void *reqfiltarg;
 	sip_connclose_h *connclosedh;  /* sip_set_connclose_handler() */
 	void *connclosedarg;
+	sip_connhost_h *connhosth;     /* sip_set_connhost_handler() */
+	void *connhostarg;
 	bool closing;
 	uint8_t tos;
 	enum sip_transp tp_def;
