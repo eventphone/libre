@@ -69,6 +69,10 @@ static void tmr_handler(void *arg)
 		return;
 	}
 	else {
+		/* a 2xx never ACKed: now the BYE may go (RFC 3261 15) */
+		if (reply->scode >= 200)
+			sess->established = true;
+
 		mem_deref(reply);
 		mem_deref(sess);
 		return;
