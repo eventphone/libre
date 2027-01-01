@@ -22,6 +22,8 @@
 
 struct sip_dialog {
 	struct uri route;
+	struct sa tls_dst;
+	char *tls_host;
 	struct mbuf *mb;
 	char *callid;
 	char *ltag;
@@ -49,6 +51,7 @@ static void destructor(void *arg)
 {
 	struct sip_dialog *dlg = arg;
 
+	mem_deref(dlg->tls_host);
 	mem_deref(dlg->callid);
 	mem_deref(dlg->ltag);
 	mem_deref(dlg->rtag);
@@ -406,6 +409,8 @@ int sip_dialog_fork(struct sip_dialog **dlgp, struct sip_dialog *odlg,
 	if (!dlg)
 		return ENOMEM;
 
+	dlg->tls_dst = odlg->tls_dst;
+	dlg->tls_host = mem_ref(odlg->tls_host);
 	dlg->callid  = mem_ref(odlg->callid);
 	dlg->ltag    = mem_ref(odlg->ltag);
 	dlg->hash    = odlg->hash;
@@ -711,6 +716,30 @@ uint32_t sip_dialog_lseqinv(const struct sip_dialog *dlg)
 bool sip_dialog_established(const struct sip_dialog *dlg)
 {
 	return dlg && dlg->rtag;
+}
+
+
+/* Keep the account's TLS identity even if the line goes away before
+ * the dialog's last request. host is a libre reference-counted string. */
+void sip_dialog_set_tls_peer(struct sip_dialog *dlg, const struct sa *dst,
+			     char *host)
+{
+	if (!dlg || !dst || !host)
+		return;
+
+	dlg->tls_dst = *dst;
+	mem_ref(host);
+	mem_deref(dlg->tls_host);
+	dlg->tls_host = host;
+}
+
+
+char *sip_dialog_tls_peer(const struct sip_dialog *dlg, const struct sa *dst)
+{
+	if (dlg && dlg->tls_host && sa_cmp(&dlg->tls_dst, dst, SA_ALL))
+		return dlg->tls_host;
+
+	return NULL;
 }
 
 

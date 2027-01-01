@@ -28,8 +28,6 @@ struct sip {
 	void *reqfiltarg;
 	sip_connclose_h *connclosedh;  /* sip_set_connclose_handler() */
 	void *connclosedarg;
-	sip_connhost_h *connhosth;     /* sip_set_connhost_handler() */
-	void *connhostarg;
 	bool closing;
 	uint8_t tos;
 	enum sip_transp tp_def;
@@ -103,6 +101,7 @@ int  sip_transp_debug(struct re_printf *pf, const struct sip *sip);
 int  sip_dialog_encode(struct mbuf *mb, struct sip_dialog *dlg, uint32_t cseq,
 		       const char *met);
 const struct uri *sip_dialog_route(const struct sip_dialog *dlg);
+char *sip_dialog_tls_peer(const struct sip_dialog *dlg, const struct sa *dst);
 uint32_t sip_dialog_hash(const struct sip_dialog *dlg);
 
 

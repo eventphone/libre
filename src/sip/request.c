@@ -794,7 +794,7 @@ out:
 
 
 static int sip_request_send(struct sip_request *req, struct sip *sip,
-			    const struct uri *route)
+			    const struct uri *route, const struct sip_dialog *dlg)
 {
 	struct sa dst;
 	int err;
@@ -803,6 +803,17 @@ static int sip_request_send(struct sip_request *req, struct sip *sip,
 
 	if (!sa_set_str(&dst, req->host,
 			sip_transp_port(req->tp, route->port))) {
+
+		/* Keep the numeric destination. Select the connection and
+		 * verify its certificate using the same dialog identity. */
+		if (req->tp == SIP_TRANSP_TLS) {
+			char *host = sip_dialog_tls_peer(dlg, &dst);
+
+			if (host) {
+				mem_deref(req->host);
+				req->host = mem_ref(host);
+			}
+		}
 
 		err = request(req, req->tp, &dst);
 		if (!req->stateful) {
@@ -871,7 +882,7 @@ int sip_request(struct sip_request **reqp, struct sip *sip, bool stateful,
 		goto out;
 
 	req->reqp = reqp;
-	err = sip_request_send(req, sip, route);
+	err = sip_request_send(req, sip, route, NULL);
  out:
 
 	return err;
@@ -1018,7 +1029,7 @@ int sip_drequestf(struct sip_request **reqp, struct sip *sip, bool stateful,
 
 	req->reqp = reqp;
 	req->srcport = sip_dialog_srcport(dlg);
-	err = sip_request_send(req, sip, sip_dialog_route(dlg));
+	err = sip_request_send(req, sip, sip_dialog_route(dlg), dlg);
 
 out:
 	mem_deref(mb);

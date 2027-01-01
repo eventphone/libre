@@ -315,9 +315,6 @@ void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh);
 void sip_set_reqfilter(struct sip *sip, sip_msg_h *filterh, void *arg);
 typedef void(sip_connclose_h)(enum sip_transp tp, const struct sa *paddr,
 			      void *arg);
-typedef const char *(sip_connhost_h)(const struct sa *dst, void *arg);
-void sip_set_connhost_handler(struct sip *sip, sip_connhost_h *hosth,
-			      void *arg);
 void sip_set_connclose_handler(struct sip *sip, sip_connclose_h *closeh,
 			       void *arg);
 
@@ -428,6 +425,8 @@ const char *sip_dialog_ltag(const struct sip_dialog *dlg);
 const char *sip_dialog_rtag(const struct sip_dialog *dlg);
 uint32_t sip_dialog_lseq(const struct sip_dialog *dlg);
 uint32_t sip_dialog_lseqinv(const struct sip_dialog *dlg);
+void sip_dialog_set_tls_peer(struct sip_dialog *dlg, const struct sa *dst,
+			     char *host);
 enum sip_transp sip_dialog_tp(const struct sip_dialog *dlg);
 bool sip_dialog_established(const struct sip_dialog *dlg);
 bool sip_dialog_cmp(const struct sip_dialog *dlg, const struct sip_msg *msg);

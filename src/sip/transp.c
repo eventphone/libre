@@ -981,24 +981,6 @@ static uint32_t get_hash_of_fromhdr(struct mbuf *mb)
 #endif
 
 
-#ifdef USE_TLS
-/* The name a new TLS connection to dst verifies, for a request to host */
-static const char *verify_host(const struct sip *sip, const struct sa *dst,
-			       const char *host)
-{
-	const char *name;
-	struct sa sa;
-
-	if (!host || !sip->connhosth || sa_set_str(&sa, host, 0))
-		return host;
-
-	name = sip->connhosth(dst, sip->connhostarg);
-
-	return name ? name : host;
-}
-#endif
-
-
 static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 		     const struct sa *dst, char *host, struct mbuf *mb,
 		     sip_conn_h *connh, sip_transp_h *transph, void *arg)
@@ -1087,7 +1069,6 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 	(void)tcp_conn_settos(conn->tc, sip->tos);
 #ifdef USE_TLS
 	if (secure) {
-		const char *name = verify_host(sip, dst, host);
 		const struct sip_transport *transp;
 		struct sip_ccert *ccert;
 		uint32_t hash = 0;
@@ -1117,12 +1098,12 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 				goto out;
 		}
 
-		err |= tls_set_verify_server(conn->sc, name);
+		err |= tls_set_verify_server(conn->sc, host);
 		if (err)
 			goto out;
 
-		if (name) {
-			err = str_dup(&conn->host, name);
+		if (host) {
+			err = str_dup(&conn->host, host);
 			if (err)
 				goto out;
 		}
