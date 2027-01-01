@@ -232,8 +232,11 @@ static void retransmit_handler(void *arg)
 
 	tmr_start(&ct->tmre, timeout, retransmit_handler, ct);
 
+	/* the same message (RFC 3261 17.1.1.2): no connect handler, which
+	 * would build it again, without the offer of a session that has
+	 * ended since */
 	err = sip_transp_send(&ct->qent, ct->sip, NULL, ct->tp, &ct->dst,
-			      ct->host, ct->mb, connect_handler,
+			      ct->host, ct->mb, NULL,
 			      transport_handler, ct);
 	if (err)
 		fail(ct, err);
