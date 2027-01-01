@@ -328,8 +328,13 @@ int sip_auth_authenticate(struct sip_auth *auth, const struct sip_msg *msg)
 			      auth_handler, auth))
 		return auth->err;
 
-	/* ENOSYS if every challenge had an unsupported algorithm */
-	return auth->taken ? 0 : auth->err;
+	/* ENOSYS if every challenge had an unsupported algorithm; a response
+	 * without any can't be answered, and the same request again would
+	 * only get it again */
+	if (auth->taken)
+		return 0;
+
+	return auth->err ? auth->err : EAUTH;
 }
 
 
