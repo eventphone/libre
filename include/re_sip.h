@@ -313,6 +313,10 @@ int  sip_send_conn(struct sip *sip, void *sock, enum sip_transp tp,
 		   sip_conn_h *connh, void *arg);
 void sip_set_trace_handler(struct sip *sip, sip_trace_h *traceh);
 void sip_set_reqfilter(struct sip *sip, sip_msg_h *filterh, void *arg);
+typedef void(sip_connclose_h)(enum sip_transp tp, const struct sa *paddr,
+			      void *arg);
+void sip_set_connclose_handler(struct sip *sip, sip_connclose_h *closeh,
+			       void *arg);
 
 
 /* transport */

@@ -344,6 +344,28 @@ void sip_set_reqfilter(struct sip *sip, sip_msg_h *filterh, void *arg)
 }
 
 
+/**
+ * Set a handler called when a TCP or TLS connection of the stack is
+ * closed, by the peer, by an error or as idle, or doesn't come up. A
+ * dialog outlives its connection, and nothing else tells its user. The
+ * handler must not use the stack: it runs before the requests waiting on
+ * the connection fail.
+ *
+ * @param sip     SIP stack instance
+ * @param closeh  Close handler, NULL for none
+ * @param arg     Handler argument
+ */
+void sip_set_connclose_handler(struct sip *sip, sip_connclose_h *closeh,
+			       void *arg)
+{
+	if (!sip)
+		return;
+
+	sip->connclosedh = closeh;
+	sip->connclosedarg = arg;
+}
+
+
 struct sip_conncfg *sip_conncfg_find(struct sip *sip,
 				     const struct sa *paddr)
 {

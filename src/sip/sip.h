@@ -26,6 +26,8 @@ struct sip {
 	void *arg;
 	sip_msg_h *reqfilth;   /* sip_set_reqfilter() */
 	void *reqfiltarg;
+	sip_connclose_h *connclosedh;  /* sip_set_connclose_handler() */
+	void *connclosedarg;
 	bool closing;
 	uint8_t tos;
 	enum sip_transp tp_def;

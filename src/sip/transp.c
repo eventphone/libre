@@ -348,6 +348,10 @@ static void conn_close(struct sip_conn *conn, int err)
 	tmr_cancel(&conn->tmr);
 	hash_unlink(&conn->he);
 
+	if (conn->sip->connclosedh)
+		conn->sip->connclosedh(conn->tp, &conn->paddr,
+				       conn->sip->connclosedarg);
+
 	while ((le = list_head(&conn->ql))) {
 
 		struct sip_connqent *qent = le->data;
