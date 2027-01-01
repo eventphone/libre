@@ -63,8 +63,17 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 							   sess->arg);
 			}
 
-			if (err && !sess->terminated)
+			if (err && !sess->terminated) {
+				/* an answer we can't use: the 2xx is ACKed
+				 * all the same (RFC 3261 13.2.2.4) */
+				if (sess->neg_state == SDP_NEG_DONE)
+					(void)sipsess_ack(sess->sock,
+							  sess->dlg,
+							  msg->cseq.num,
+							  sess->auth,
+							  sess->ctype, NULL);
 				goto out;
+			}
 		}
 		else if (sess->neg_state == SDP_NEG_LOCAL_OFFER) {
 			/* no answer to our offer; it no longer counts
