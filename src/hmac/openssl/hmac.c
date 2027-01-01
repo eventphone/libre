@@ -24,6 +24,9 @@ static void destructor(void *arg)
 {
 	struct hmac *hmac = arg;
 
+	if (hmac->key)
+		mem_secclean(hmac->key, hmac->key_len);
+
 	mem_deref(hmac->key);
 }
 

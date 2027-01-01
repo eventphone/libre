@@ -53,20 +53,24 @@ static int comp_init(struct comp *c, unsigned offs,
 	err |= srtp_derive(k_a, sizeof(k_a), 0x01+offs, key, key_b, s, s_b);
 	err |= srtp_derive(c->k_s.u8, 14,    0x02+offs, key, key_b, s, s_b);
 	if (err)
-		return err;
+		goto out;
 
 	/* AES-GCM always needs aes_alloc for Associated Data authentication */
 	if (encrypted || mode == AES_MODE_GCM) {
 		err = aes_alloc(&c->aes, mode, k_e, key_b*8, NULL);
 		if (err)
-			return err;
+			goto out;
 	}
 
 	if (hash) {
 		err = hmac_create(&c->hmac, HMAC_HASH_SHA1, k_a, sizeof(k_a));
 		if (err)
-			return err;
+			goto out;
 	}
+
+ out:
+	mem_secclean(k_e, sizeof(k_e));
+	mem_secclean(k_a, sizeof(k_a));
 
 	return err;
 }
@@ -80,6 +84,9 @@ static void destructor(void *arg)
 	mem_deref(srtp->rtcp.aes);
 	mem_deref(srtp->rtp.hmac);
 	mem_deref(srtp->rtcp.hmac);
+
+	mem_secclean(&srtp->rtp.k_s, sizeof(srtp->rtp.k_s));
+	mem_secclean(&srtp->rtcp.k_s, sizeof(srtp->rtcp.k_s));
 
 	list_flush(&srtp->streaml);
 }
