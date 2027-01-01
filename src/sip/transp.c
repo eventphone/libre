@@ -1845,8 +1845,11 @@ int sip_transp_send(struct sip_connqent **qentp, struct sip *sip, void *sock,
 		if (err)
 			return err;
 
-		if (connh)
-			connh(&laddr, dst, mb, arg);
+		if (connh) {
+			err = connh(&laddr, dst, mb, arg);
+			if (err)
+				return err;
+		}
 
 		if (!sock) {
 			transp = transp_find(sip, tp, sa_af(&dsttmp), &dsttmp);
