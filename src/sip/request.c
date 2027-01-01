@@ -3,6 +3,7 @@
  *
  * Copyright (C) 2010 Creytiv.com
  */
+#include <string.h>
 #include <re_types.h>
 #include <re_mem.h>
 #include <re_mbuf.h>
@@ -43,6 +44,7 @@ struct sip_request {
 	bool stateful;
 	bool canceled;
 	bool provrecv;
+	bool timedout;  /* sent to an address that never answered */
 	uint16_t port;
 	uint16_t srcport;
 };
@@ -118,6 +120,17 @@ static void terminate(struct sip_request *req, int err,
 }
 
 
+/* An INVITE whose address lookup timed out never left: not a peer that
+ * doesn't answer, which ends a dialog, see unsent_err() in ctrans.c */
+static int lookup_err(const struct sip_request *req, int err)
+{
+	if (err == ETIMEDOUT && !req->timedout && !strcmp(req->met, "INVITE"))
+		return EHOSTUNREACH;
+
+	return err;
+}
+
+
 static bool close_handler(struct le *le, void *arg)
 {
 	struct sip_request *req = le->data;
@@ -152,6 +165,8 @@ static void response_handler(int err, const struct sip_msg *msg, void *arg)
 	}
 
 	req->ct = NULL;
+	if (err == ETIMEDOUT)
+		req->timedout = true;
 
 	if (!req->canceled && (err || (msg && msg->scode == 503)) &&
 	    (req->addrl.head || req->srvl.head)) {
@@ -551,7 +566,7 @@ static void naptr_handler(int err, const struct dnshdr *hdr, struct list *ansl,
 	return;
 
  fail:
-	terminate(req, err, NULL);
+	terminate(req, lookup_err(req, err), NULL);
 	mem_deref(req);
 }
 
@@ -604,7 +619,7 @@ static void srv_handler(int err, const struct dnshdr *hdr, struct list *ansl,
 	return;
 
  fail:
-	terminate(req, err, NULL);
+	terminate(req, lookup_err(req, err), NULL);
 	mem_deref(req);
 }
 
@@ -640,7 +655,7 @@ static void addr_handler(int err, const struct dnshdr *hdr, struct list *ansl,
 	return;
 
  fail:
-	terminate(req, err, NULL);
+	terminate(req, lookup_err(req, err), NULL);
 	mem_deref(req);
 }
 
