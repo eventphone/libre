@@ -237,9 +237,11 @@ static int http_verify_handler(int ok, void *arg)
 }
 
 
+/* The caller keeps its reference to msg */
 static enum re_https_verify_msg verify_msg(struct http_conn *conn,
 	struct http_msg *msg)
 {
+	const unsigned pending = conn->pending;
 	enum re_https_verify_msg res;
 	struct http_verify_msg_d *d;
 
@@ -250,10 +252,17 @@ static enum re_https_verify_msg verify_msg(struct http_conn *conn,
 
 	res = conn->sock->verifyh(conn, msg, conn->sock->arg);
 
+	/* no reply will come, unless the handler has sent one itself */
+	if (res == HTTPS_MSG_IGNORE && conn->pending == pending)
+		--conn->pending;
+
 	if (res == HTTPS_MSG_REQUEST_CERT) {
 
 		d = mem_zalloc(sizeof(*d), verify_msg_destructor);
 		if (!d) {
+			if (conn->pending == pending)
+				--conn->pending;
+
 			res = HTTPS_MSG_IGNORE;
 			goto out;
 		}
@@ -262,7 +271,7 @@ static enum re_https_verify_msg verify_msg(struct http_conn *conn,
 		d->err = ETIMEDOUT;
 		d->scode = 408;
 		d->reason = "Request Timeout";
-		d->msg = msg;
+		d->msg = mem_ref(msg);
 
 		mem_deref(conn->verify_msg_d);
 		conn->verify_msg_d = d;
@@ -432,14 +441,13 @@ static void recv_handler(struct mbuf *mb, void *arg)
 		conn->body = false;
 
 #ifdef HAVE_TLS1_3_POST_HANDSHAKE_AUTH
-		if (verify_msg(conn, msg) == HTTPS_MSG_OK) {
+		if (verify_msg(conn, msg) == HTTPS_MSG_OK)
 			conn->sock->reqh(conn, msg, conn->sock->arg);
-			mem_deref(msg);
-		}
 #else
 		conn->sock->reqh(conn, msg, conn->sock->arg);
-		mem_deref(msg);
 #endif
+		mem_deref(msg);
+
 		if (!conn->tc) {
 			err = ENOTCONN;
 			goto out;
