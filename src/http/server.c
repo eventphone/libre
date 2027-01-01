@@ -210,12 +210,18 @@ static void verify_cert_done(void *arg)
 	struct http_verify_msg_d *d = arg;
 	struct http_conn *conn = d->conn;
 
+	/* The request handler may free the HTTP socket, which closes the
+	 * connection: keep both until it is done */
+	mem_ref(conn);
+	conn->verify_msg_d = NULL;
+
 	if (d->err)
 		http_ereply(conn, d->scode, d->reason);
 	else
 		conn->sock->reqh(conn, d->msg, conn->sock->arg);
 
-	conn->verify_msg_d = mem_deref(d);
+	mem_deref(d);
+	mem_deref(conn);
 }
 
 
@@ -251,6 +257,10 @@ static enum re_https_verify_msg verify_msg(struct http_conn *conn,
 		return HTTPS_MSG_OK;
 
 	res = conn->sock->verifyh(conn, msg, conn->sock->arg);
+
+	/* the handler freed the HTTP socket */
+	if (!conn->sock)
+		return HTTPS_MSG_IGNORE;
 
 	/* no reply will come, unless the handler has sent one itself */
 	if (res == HTTPS_MSG_IGNORE && conn->pending == pending)
@@ -440,6 +450,10 @@ static void recv_handler(struct mbuf *mb, void *arg)
 		++conn->pending;
 		conn->body = false;
 
+		/* The handlers may free the HTTP socket: that closes the
+		 * connection and drops the socket's reference to it */
+		mem_ref(conn);
+
 #ifdef HAVE_TLS1_3_POST_HANDSHAKE_AUTH
 		if (verify_msg(conn, msg) == HTTPS_MSG_OK)
 			conn->sock->reqh(conn, msg, conn->sock->arg);
@@ -447,6 +461,13 @@ static void recv_handler(struct mbuf *mb, void *arg)
 		conn->sock->reqh(conn, msg, conn->sock->arg);
 #endif
 		mem_deref(msg);
+
+		if (!conn->sock) {
+			mem_deref(conn);
+			return;
+		}
+
+		mem_deref(conn);
 
 		if (!conn->tc) {
 			err = ENOTCONN;
@@ -731,6 +752,9 @@ void http_set_max_body_size(struct http_sock *sock, size_t limit)
  * A filter whose answer depends on state that changes (such as the
  * local subnet after a network change) needs http_sock_recheck() after
  * each change, to close the open connections it refuses now.
+ *
+ * The filter must not free the HTTP socket. Request and verify handlers
+ * may.
  *
  * @param sock    HTTP socket
  * @param filterh Filter handler, NULL for none (the default)
