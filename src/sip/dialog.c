@@ -57,6 +57,20 @@ static void destructor(void *arg)
 }
 
 
+/* The whole address URI becomes the Request-URI, even when a Route
+ * supplies the next hop. uri_decode() can skip a prefix or include
+ * whitespace in the scheme. Check before replacing a usable target. */
+static int target_decode(struct sip_addr *addr, const struct pl *val)
+{
+	if (sip_addr_decode(addr, val) || addr->uri.scheme.p != addr->auri.p ||
+	    (pl_strcasecmp(&addr->uri.scheme, "sip") &&
+	     pl_strcasecmp(&addr->uri.scheme, "sips")))
+		return EBADMSG;
+
+	return 0;
+}
+
+
 static int route_decode(struct uri *route, const struct mbuf *mb,
 			size_t rend, const char *uri)
 {
@@ -213,7 +227,7 @@ int sip_dialog_accept(struct sip_dialog **dlgp, const struct sip_msg *msg)
 	if (!contact || !msg->callid.p)
 		return EBADMSG;
 
-	if (sip_addr_decode(&addr, &contact->val))
+	if (target_decode(&addr, &contact->val))
 		return EBADMSG;
 
 	dlg = mem_zalloc(sizeof(*dlg), destructor);
@@ -300,7 +314,7 @@ int sip_dialog_create(struct sip_dialog *dlg, const struct sip_msg *msg)
 	if (!contact)
 		return EBADMSG;
 
-	if (sip_addr_decode(&addr, &contact->val))
+	if (target_decode(&addr, &contact->val))
 		return EBADMSG;
 
 	renc.mb = mbuf_alloc(512);
@@ -385,7 +399,7 @@ int sip_dialog_fork(struct sip_dialog **dlgp, struct sip_dialog *odlg,
 	if (!contact || !msg->callid.p)
 		return EBADMSG;
 
-	if (sip_addr_decode(&addr, &contact->val))
+	if (target_decode(&addr, &contact->val))
 		return EBADMSG;
 
 	dlg = mem_zalloc(sizeof(*dlg), destructor);
@@ -472,7 +486,7 @@ int sip_dialog_update(struct sip_dialog *dlg, const struct sip_msg *msg)
 	if (!contact)
 		return EBADMSG;
 
-	if (sip_addr_decode(&addr, &contact->val))
+	if (target_decode(&addr, &contact->val))
 		return EBADMSG;
 
 	err = pl_strdup(&uri, &addr.auri);

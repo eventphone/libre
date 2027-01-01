@@ -176,13 +176,17 @@ static void invite_resp_handler(int err, const struct sip_msg *msg, void *arg)
 	}
 	else if (msg->scode < 300) {
 
-		sess->established = true;
-
 		sess->hdrs = mem_deref(sess->hdrs);
 
 		err = sip_dialog_established(sess->dlg) ?
 				sip_dialog_update(sess->dlg, msg) :
 				sip_dialog_create(sess->dlg, msg);
+
+		/* Without a dialog, ACK and BYE would use the original
+		 * INVITE target and an untagged To. */
+		if (err && !sip_dialog_established(sess->dlg))
+			goto out;
+		sess->established = true;
 
 		if (sdp && !err) {
 			if (sess->neg_state == SDP_NEG_LOCAL_OFFER) {
